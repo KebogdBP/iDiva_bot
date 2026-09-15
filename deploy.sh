@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REMOTE="${REMOTE:-rpi}"
+APP_NAME="${APP_NAME:-media-downloader-bot}"
+REMOTE_DIR="${REMOTE_DIR:-/srv/apps/${APP_NAME}}"
+SERVICE_NAME="${SERVICE_NAME:-${APP_NAME}}"
+
+if ! command -v rsync >/dev/null 2>&1; then
+  echo "rsync is required" >&2
+  exit 1
+fi
+
+if [ ! -f .env ]; then
+  echo ".env is required. Create it from .env.example first." >&2
+  exit 1
+fi
+
+ssh "${REMOTE}" "sudo install -d -o \$(whoami) -g \$(id -gn) -m 0755 '${REMOTE_DIR}'"
+rsync -az --delete \
+  --exclude ".venv" \
+  --exclude "__pycache__" \
+  --exclude "downloads" \
+  --exclude "*.pyc" \
+  ./ "${REMOTE}:${REMOTE_DIR}/"
+
+ssh "${REMOTE}" "cd '${REMOTE_DIR}' && \
+  python3 -m venv .venv && \
+  . .venv/bin/activate && \
+  pip install --upgrade pip wheel && \
+  pip install -r requirements.txt"
+
+ssh "${REMOTE}" "cat > /tmp/${SERVICE_NAME}.service <<'SERVICE'
+[Unit]
+Description=Telegram Media Downloader Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${REMOTE_DIR}
+EnvironmentFile=${REMOTE_DIR}/.env
+ExecStart=${REMOTE_DIR}/.venv/bin/python -m app
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+sudo mv /tmp/${SERVICE_NAME}.service /etc/systemd/system/${SERVICE_NAME}.service && \
+sudo systemctl daemon-reload && \
+sudo systemctl enable --now '${SERVICE_NAME}' && \
+sudo systemctl status '${SERVICE_NAME}' --no-pager -l"
