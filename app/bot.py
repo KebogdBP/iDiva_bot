@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .config import get_settings
-from .downloader import DownloadCancelled, Downloader, extract_first_url, format_time
+from .downloader import DownloadCancelled, Downloader, TrimRequest, extract_first_url, format_time, parse_time_input
 from .jobs import JobKind, JobStatus, JobStore
 from .telegram_session import IPv4AiohttpSession
 
@@ -21,11 +21,13 @@ downloader = Downloader(settings.download_dir, settings.max_file_mb)
 jobs = JobStore()
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
+pending_trim: dict[int, dict] = {}
 
 
 def forget_user_state(user_id: int) -> None:
     pending_urls.pop(user_id, None)
     pending_direct_audio.pop(user_id, None)
+    pending_trim.pop(user_id, None)
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -58,12 +60,12 @@ def action_keyboard() -> InlineKeyboardMarkup:
 def video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="Лучшее", callback_data="video:best"),
-            InlineKeyboardButton(text="1080p", callback_data="video:1080"),
+            InlineKeyboardButton(text="Лучшее", callback_data="video_quality:best"),
+            InlineKeyboardButton(text="1080p", callback_data="video_quality:1080"),
         ],
         [
-            InlineKeyboardButton(text="720p", callback_data="video:720"),
-            InlineKeyboardButton(text="480p", callback_data="video:480"),
+            InlineKeyboardButton(text="720p", callback_data="video_quality:720"),
+            InlineKeyboardButton(text="480p", callback_data="video_quality:480"),
         ],
         [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
     ])
@@ -79,6 +81,14 @@ def audio_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="MP3 192", callback_data="audio:192"),
             InlineKeyboardButton(text="MP3 128", callback_data="audio:128"),
         ],
+        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+    ])
+
+
+def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скачать полностью", callback_data=f"video_full:{quality}")],
+        [InlineKeyboardButton(text="Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
         [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
     ])
 
@@ -105,6 +115,11 @@ async def cancel_command(message: Message) -> None:
 
 @dp.message(F.text)
 async def handle_text(message: Message) -> None:
+    trim_state = pending_trim.get(message.from_user.id)
+    if trim_state:
+        await handle_trim_time(message, trim_state)
+        return
+
     url = extract_first_url(message.text or "")
     if not url:
         await message.answer("Пришли ссылку, и я попробую достать из нее видео или аудио.")
@@ -143,6 +158,50 @@ async def choose_audio(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@dp.callback_query(F.data.startswith("video_quality:"))
+async def choose_video_delivery(callback: CallbackQuery) -> None:
+    quality = callback.data.split(":", 1)[1]
+    await callback.message.edit_text("Как скачать видео?", reply_markup=video_delivery_keyboard(quality))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("video_trim:"))
+async def ask_trim_start(callback: CallbackQuery) -> None:
+    quality = callback.data.split(":", 1)[1]
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start"}
+    await callback.message.edit_text("Введи начальное время фрагмента. Например: 1:05")
+    await callback.answer()
+
+
+async def handle_trim_time(message: Message, trim_state: dict) -> None:
+    try:
+        value = parse_time_input(message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+
+    if trim_state["step"] == "start":
+        trim_state["start"] = value
+        trim_state["step"] = "end"
+        await message.answer("Теперь введи конечное время. Например: 1:25")
+        return
+
+    start = int(trim_state["start"])
+    if value <= start:
+        await message.answer("Конечное время должно быть больше начального.")
+        return
+    url = trim_state["url"]
+    quality = trim_state["quality"]
+    pending_trim.pop(message.from_user.id, None)
+    status = await message.answer("Скачиваю и обрезаю видео...")
+    await run_video_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
+
+
 @dp.callback_query(F.data == "mode:direct_audio")
 async def choose_direct_audio(callback: CallbackQuery) -> None:
     url = pending_urls.get(callback.from_user.id)
@@ -172,7 +231,7 @@ async def choose_direct_audio(callback: CallbackQuery) -> None:
         await callback.message.answer(f"Не получилось разобрать страницу: {exc}")
 
 
-@dp.callback_query(F.data.startswith("video:"))
+@dp.callback_query(F.data.startswith("video_full:"))
 async def download_video(callback: CallbackQuery) -> None:
     url = pending_urls.get(callback.from_user.id)
     if not url:
@@ -182,29 +241,40 @@ async def download_video(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
     await callback.message.edit_text("Скачиваю видео. Это может занять пару минут...")
     await callback.answer()
+    await run_video_download(callback.message, callback.message, callback.from_user.id, url, quality)
+
+
+async def run_video_download(
+    message: Message,
+    status_message: Message,
+    user_id: int,
+    url: str,
+    quality: str,
+    trim: TrimRequest | None = None,
+) -> None:
     result = None
-    user_id = callback.from_user.id
     status_task = None
     try:
         jobs.start(user_id, JobKind.VIDEO, f"видео {quality}")
-        status_task = asyncio.create_task(update_status_message(callback.message, user_id))
+        status_task = asyncio.create_task(update_status_message(status_message, user_id))
         result = await downloader.download_video(
             url,
             quality,
+            trim=trim,
             on_progress=lambda progress: jobs.update_progress(user_id, progress),
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
-            await callback.message.answer("Задача отменена.")
+            await message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await callback.message.answer_video(FSInputFile(result.path), caption=result.title)
-        await callback.message.answer("Готово.")
+        await finish_download_message(status_message, user_id, "Отправляю файл...")
+        await message.answer_video(FSInputFile(result.path), caption=result.title)
+        await message.answer("Готово.")
     except DownloadCancelled:
-        await callback.message.answer("Задача отменена.")
+        await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Video download failed")
-        await callback.message.answer(f"Не получилось скачать видео: {exc}")
+        await message.answer(f"Не получилось скачать видео: {exc}")
     finally:
         if result is not None:
             downloader.cleanup(result.path)

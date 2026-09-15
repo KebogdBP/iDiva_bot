@@ -1,6 +1,7 @@
 import asyncio
 import re
 import shutil
+import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,12 @@ class DownloadResult:
     kind: str
 
 
+@dataclass(frozen=True)
+class TrimRequest:
+    start: int | None = None
+    end: int | None = None
+
+
 def extract_first_url(text: str) -> str | None:
     match = URL_RE.search(text)
     return match.group(0).rstrip(TRAILING_URL_PUNCTUATION) if match else None
@@ -63,6 +70,29 @@ def format_time(seconds: int | None) -> str:
         return "неизвестно"
     h, m, s = int(seconds) // 3600, int(seconds) % 3600 // 60, int(seconds) % 60
     return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def parse_time_input(value: str) -> int:
+    value = value.strip()
+    if not value:
+        raise ValueError("Время не может быть пустым")
+    if value.isdigit():
+        return int(value)
+    parts = value.split(":")
+    if len(parts) not in {2, 3} or not all(part.isdigit() for part in parts):
+        raise ValueError("Используй формат 125, 2:05 или 1:30:45")
+    numbers = [int(part) for part in parts]
+    if any(number < 0 for number in numbers):
+        raise ValueError("Время не может быть отрицательным")
+    if len(numbers) == 2:
+        minutes, seconds = numbers
+        if seconds >= 60:
+            raise ValueError("Секунды должны быть меньше 60")
+        return minutes * 60 + seconds
+    hours, minutes, seconds = numbers
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError("Минуты и секунды должны быть меньше 60")
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def format_bytes_per_second(speed: float | None) -> str | None:
@@ -127,8 +157,15 @@ class Downloader:
     async def analyze(self, url: str) -> MediaInfo:
         return await asyncio.to_thread(self._analyze_sync, url)
 
-    async def download_video(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
-        return await asyncio.to_thread(self._download_video_sync, url, quality, on_progress, should_cancel)
+    async def download_video(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest | None = None,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(self._download_video_sync, url, quality, trim, on_progress, should_cancel)
 
     async def download_audio(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
@@ -170,7 +207,14 @@ class Downloader:
         duration = info.get("duration")
         return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist)
 
-    def _download_video_sync(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
+    def _download_video_sync(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest | None = None,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
         if quality not in VALID_VIDEO_QUALITIES:
             raise ValueError(f"Unsupported video quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
@@ -198,11 +242,48 @@ class Downloader:
                 if not files:
                     raise RuntimeError("Файл не был создан")
                 filename = files[0]
+            if trim and (trim.start is not None or trim.end is not None):
+                if on_progress:
+                    on_progress(ProgressSnapshot(stage="Обрезка"))
+                filename = self._trim_video_file(filename, trim, should_cancel)
             self.assert_sendable(filename)
             return DownloadResult(filename, info.get("title", "video"), "video")
         except Exception:
             self.cleanup_workdir(workdir)
             raise
+
+    def _trim_video_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> Path:
+        if trim.start is not None and trim.end is not None and trim.end <= trim.start:
+            raise ValueError("Конечное время должно быть больше начального")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+
+        output_path = input_path.with_name(f"{input_path.stem}_trimmed.mp4")
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+        if trim.start is not None:
+            cmd.extend(["-ss", str(trim.start)])
+        cmd.extend(["-i", str(input_path)])
+        if trim.end is not None:
+            duration = trim.end - (trim.start or 0)
+            cmd.extend(["-t", str(duration)])
+        cmd.extend([
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-movflags", "+faststart",
+            "-y",
+            str(output_path),
+        ])
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось обрезать видео: {details}")
+        input_path.unlink(missing_ok=True)
+        return output_path
 
     def _download_audio_sync(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         if quality not in VALID_AUDIO_QUALITIES:

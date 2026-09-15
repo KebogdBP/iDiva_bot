@@ -11,7 +11,9 @@ from app.downloader import (
     format_bytes_per_second,
     format_time,
     make_progress_hook,
+    parse_time_input,
     safe_name,
+    TrimRequest,
 )
 
 
@@ -28,6 +30,17 @@ def test_clean_single_video_url_removes_playlist_parameters() -> None:
 def test_format_time() -> None:
     assert format_time(65) == "01:05"
     assert format_time(3661) == "01:01:01"
+
+
+def test_parse_time_input() -> None:
+    assert parse_time_input("125") == 125
+    assert parse_time_input("2:05") == 125
+    assert parse_time_input("1:02:03") == 3723
+
+    with pytest.raises(ValueError):
+        parse_time_input("")
+    with pytest.raises(ValueError):
+        parse_time_input("1:70")
 
 
 def test_format_bytes_per_second() -> None:
@@ -211,3 +224,44 @@ def test_video_download_cleans_workdir_on_ytdlp_failure(
         downloader._download_video_sync("https://example.com/video", "best")
 
     assert list(downloader.download_dir.iterdir()) == []
+
+
+def test_trim_video_file_builds_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "job" / "source.mp4"
+    source.parent.mkdir()
+    source.write_bytes(b"video")
+    captured_cmd = []
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"trimmed")
+        return FakeCompleted()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    output = downloader._trim_video_file(source, TrimRequest(start=10, end=15))
+
+    assert output.name == "source_trimmed.mp4"
+    assert "-ss" in captured_cmd
+    assert "10" in captured_cmd
+    assert "-t" in captured_cmd
+    assert "5" in captured_cmd
+    assert not source.exists()
+
+
+def test_trim_video_file_rejects_invalid_range(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "job" / "source.mp4"
+    source.parent.mkdir()
+    source.write_bytes(b"video")
+
+    with pytest.raises(ValueError, match="Конечное время"):
+        downloader._trim_video_file(source, TrimRequest(start=20, end=10))
