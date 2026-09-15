@@ -19,7 +19,9 @@ fi
 ssh "${REMOTE}" "sudo install -d -o \$(whoami) -g \$(id -gn) -m 0755 '${REMOTE_DIR}'"
 rsync -az --delete \
   --exclude ".venv" \
+  --exclude ".venv.*" \
   --exclude "__pycache__" \
+  --exclude ".pytest_cache" \
   --exclude "downloads" \
   --exclude "*.pyc" \
   ./ "${REMOTE}:${REMOTE_DIR}/"
