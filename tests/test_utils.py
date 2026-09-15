@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.audio_parser import find_direct_audio_links
+from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
     DownloadCancelled,
     Downloader,
@@ -48,6 +48,14 @@ def test_format_bytes_per_second() -> None:
     assert format_bytes_per_second(500) == "500 B/s"
     assert format_bytes_per_second(2048) == "2.0 KB/s"
     assert format_bytes_per_second(2 * 1024 * 1024) == "2.0 MB/s"
+
+
+def test_make_requests_proxies() -> None:
+    assert make_requests_proxies(None) is None
+    assert make_requests_proxies("http://127.0.0.1:10810") == {
+        "http": "http://127.0.0.1:10810",
+        "https": "http://127.0.0.1:10810",
+    }
 
 
 def test_progress_hook_reports_download_and_finished() -> None:
@@ -125,25 +133,32 @@ def test_direct_audio_parser_finds_and_deduplicates_links(monkeypatch: pytest.Mo
         def raise_for_status(self) -> None:
             return None
 
+    captured_kwargs = {}
+
     def fake_get(*args, **kwargs):
+        captured_kwargs.update(kwargs)
         return FakeResponse()
 
     monkeypatch.setattr("app.audio_parser.requests.get", fake_get)
 
-    files, title = find_direct_audio_links("https://example.com/page")
+    files, title = find_direct_audio_links("https://example.com/page", proxy_url="http://127.0.0.1:10810")
 
     assert title == "Album"
     assert [file.url for file in files] == [
         "https://example.com/media/song.mp3?token=1",
         "https://cdn.example.com/track.m4a",
     ]
+    assert captured_kwargs["proxies"] == {
+        "http": "http://127.0.0.1:10810",
+        "https": "http://127.0.0.1:10810",
+    }
 
 
 def test_direct_audio_download_rejects_large_content_length(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1, proxy_url="http://127.0.0.1:10810")
 
     class FakeResponse:
         headers = {"content-length": str(2 * 1024 * 1024)}
@@ -154,7 +169,13 @@ def test_direct_audio_download_rejects_large_content_length(
         def iter_content(self, chunk_size: int):
             yield b"x"
 
-    monkeypatch.setattr("app.downloader.requests.get", lambda *args, **kwargs: FakeResponse())
+    captured_kwargs = {}
+
+    def fake_get(*args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr("app.downloader.requests.get", fake_get)
 
     from app.audio_parser import DirectAudioFile
 
@@ -162,6 +183,10 @@ def test_direct_audio_download_rejects_large_content_length(
         downloader._download_direct_audio_sync(DirectAudioFile("https://example.com/a.mp3", "a", "a.mp3"))
 
     assert list(downloader.download_dir.iterdir()) == []
+    assert captured_kwargs["proxies"] == {
+        "http": "http://127.0.0.1:10810",
+        "https": "http://127.0.0.1:10810",
+    }
 
 
 def test_video_download_uses_quality_limited_format(
@@ -189,12 +214,13 @@ def test_video_download_uses_quality_limited_format(
             return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
-    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2, proxy_url="http://127.0.0.1:10810")
 
     result = downloader._download_video_sync("https://youtube.com/watch?v=abc&list=playlist", "720")
 
     assert "[height<=720]" in captured_opts["format"]
     assert captured_opts["noplaylist"] is True
+    assert captured_opts["proxy"] == "http://127.0.0.1:10810"
     assert result.path.exists()
 
 

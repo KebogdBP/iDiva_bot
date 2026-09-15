@@ -15,9 +15,9 @@ from .telegram_session import IPv4AiohttpSession
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
-bot = Bot(settings.telegram_bot_token, session=IPv4AiohttpSession())
+bot = Bot(settings.telegram_bot_token, session=IPv4AiohttpSession(proxy=settings.outbound_proxy_url))
 dp = Dispatcher()
-downloader = Downloader(settings.download_dir, settings.max_file_mb)
+downloader = Downloader(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
 jobs = JobStore()
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}

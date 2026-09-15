@@ -18,12 +18,18 @@ def _safe_filename(value: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", value).strip()[:80] or "audio"
 
 
-def find_direct_audio_links(url: str) -> tuple[list[DirectAudioFile], str]:
+def make_requests_proxies(proxy_url: str | None) -> dict[str, str] | None:
+    if not proxy_url:
+        return None
+    return {"http": proxy_url, "https": proxy_url}
+
+
+def find_direct_audio_links(url: str, proxy_url: str | None = None) -> tuple[list[DirectAudioFile], str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": url,
     }
-    response = requests.get(url, headers=headers, timeout=15)
+    response = requests.get(url, headers=headers, timeout=15, proxies=make_requests_proxies(proxy_url))
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
 

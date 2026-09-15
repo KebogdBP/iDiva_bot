@@ -15,6 +15,7 @@ class Settings:
     max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
+    outbound_proxy_url: str | None = None
 
 
 def get_settings() -> Settings:
@@ -33,4 +34,5 @@ def get_settings() -> Settings:
         max_playlist_items=int(os.getenv("MAX_PLAYLIST_ITEMS", "10")),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
+        outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
     )

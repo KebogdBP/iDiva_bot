@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import yt_dlp
 import requests
 
-from .audio_parser import DirectAudioFile, find_direct_audio_links
+from .audio_parser import DirectAudioFile, find_direct_audio_links, make_requests_proxies
 from .jobs import ProgressSnapshot
 
 
@@ -133,13 +133,15 @@ def make_progress_hook(
     return hook
 
 
-def _base_opts() -> dict:
+def _base_opts(proxy_url: str | None = None) -> dict:
     opts: dict = {
         "retries": 5,
         "fragment_retries": 5,
         "quiet": True,
         "no_warnings": True,
     }
+    if proxy_url:
+        opts["proxy"] = proxy_url
     for runtime in ("deno", "node", "bun", "qjs"):
         runtime_path = shutil.which(runtime)
         if runtime_path:
@@ -150,9 +152,10 @@ def _base_opts() -> dict:
 
 
 class Downloader:
-    def __init__(self, download_dir: str, max_file_mb: int) -> None:
+    def __init__(self, download_dir: str, max_file_mb: int, proxy_url: str | None = None) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
+        self.proxy_url = proxy_url
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def analyze(self, url: str) -> MediaInfo:
@@ -172,7 +175,7 @@ class Downloader:
         return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
 
     async def find_direct_audio(self, url: str) -> tuple[list[DirectAudioFile], str]:
-        return await asyncio.to_thread(find_direct_audio_links, url)
+        return await asyncio.to_thread(find_direct_audio_links, url, self.proxy_url)
 
     async def download_direct_audio(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_direct_audio_sync, file, on_progress, should_cancel)
@@ -219,7 +222,7 @@ class Downloader:
             pass
 
     def _analyze_sync(self, url: str) -> MediaInfo:
-        opts = {**_base_opts(), "extract_flat": "in_playlist", "noplaylist": False}
+        opts = {**_base_opts(self.proxy_url), "extract_flat": "in_playlist", "noplaylist": False}
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
         entries = info.get("entries") if isinstance(info, dict) else None
@@ -249,7 +252,7 @@ class Downloader:
             else:
                 fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
             opts = {
-                **_base_opts(),
+                **_base_opts(self.proxy_url),
                 "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
                 "format": fmt,
                 "merge_output_format": "mp4",
@@ -316,7 +319,7 @@ class Downloader:
             clean_url = clean_single_video_url(url)
             if quality == "original":
                 opts = {
-                    **_base_opts(),
+                    **_base_opts(self.proxy_url),
                     "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
                     "format": "bestaudio/best",
                     "noplaylist": True,
@@ -324,7 +327,7 @@ class Downloader:
                 }
             else:
                 opts = {
-                    **_base_opts(),
+                    **_base_opts(self.proxy_url),
                     "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
                     "format": "bestaudio/best",
                     "noplaylist": True,
@@ -357,6 +360,7 @@ class Downloader:
                 headers={"User-Agent": "Mozilla/5.0", "Referer": file.url},
                 stream=True,
                 timeout=60,
+                proxies=make_requests_proxies(self.proxy_url),
             )
             response.raise_for_status()
             content_length = int(response.headers.get("content-length") or 0)
@@ -406,7 +410,7 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             opts = {
-                **_base_opts(),
+                **_base_opts(self.proxy_url),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
                 "format": "bestaudio/best",
                 "noplaylist": False,
@@ -448,7 +452,7 @@ class Downloader:
         try:
             fmt = f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/best[ext=mp4][height<={quality}]/best[height<={quality}]"
             opts = {
-                **_base_opts(),
+                **_base_opts(self.proxy_url),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
                 "format": fmt,
                 "merge_output_format": "mp4",

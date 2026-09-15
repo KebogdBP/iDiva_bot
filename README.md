@@ -76,3 +76,13 @@ sudo systemctl restart media-downloader-bot
 ## Limits
 
 `MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_ITEMS` caps playlist batches so the Raspberry Pi stays responsive.
+
+## Network Proxy
+
+If the server cannot reach Telegram or media platforms directly, set:
+
+```bash
+OUTBOUND_PROXY_URL=http://127.0.0.1:10810
+```
+
+The same proxy is used for Telegram API calls, `yt-dlp`, and direct audio page requests.
