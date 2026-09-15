@@ -3,12 +3,20 @@ import logging
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .config import get_settings
 from .downloader import DownloadCancelled, Downloader, TrimRequest, extract_first_url, format_time, parse_time_input
+from .file_share import (
+    FileShareStore,
+    build_download_url,
+    cleanup_expired_loop,
+    file_size_mb,
+    format_file_size,
+    start_file_share_server,
+)
 from .jobs import JobKind, JobStatus, JobStore
 from .telegram_session import IPv4AiohttpSession
 
@@ -19,6 +27,7 @@ bot = Bot(settings.telegram_bot_token, session=IPv4AiohttpSession(proxy=settings
 dp = Dispatcher()
 downloader = Downloader(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
 jobs = JobStore()
+shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
@@ -44,6 +53,56 @@ async def update_status_message(message: Message, user_id: int) -> None:
 async def finish_download_message(message: Message, user_id: int, text: str) -> None:
     with suppress(TelegramBadRequest):
         await message.edit_text(text)
+
+
+def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скачать файл", url=url)],
+    ])
+
+
+async def share_direct_download(message: Message, result, reason: str) -> bool:
+    if not settings.public_base_url:
+        await message.answer(
+            f"{reason}\n\nПрямая ссылка не настроена на сервере. Нужно задать PUBLIC_BASE_URL."
+        )
+        return False
+
+    token = await shared_files.register(result.path, result.title)
+    url = build_download_url(settings.public_base_url, token, result.path.name)
+    await message.answer(
+        f"{reason}\n\nФайл: {result.title}\nРазмер: {format_file_size(result.path)}\n"
+        f"Ссылка будет доступна {settings.file_share_ttl_hours} ч.",
+        reply_markup=direct_download_keyboard(url),
+    )
+    return True
+
+
+async def send_or_share_result(message: Message, result) -> bool:
+    if file_size_mb(result.path) > settings.telegram_upload_limit_mb:
+        return await share_direct_download(
+            message,
+            result,
+            f"Файл больше лимита отправки в Telegram ({settings.telegram_upload_limit_mb} MB), поэтому даю прямую ссылку.",
+        )
+
+    try:
+        if result.kind == "video":
+            await message.answer_video(FSInputFile(result.path), caption=result.title)
+        elif result.kind == "audio":
+            await message.answer_audio(FSInputFile(result.path), caption=result.title)
+        else:
+            await message.answer_document(FSInputFile(result.path), caption=result.title)
+        return False
+    except (TelegramBadRequest, TelegramNetworkError) as exc:
+        text = str(exc)
+        if "Request Entity Too Large" not in text and "too large" not in text.lower():
+            raise
+        return await share_direct_download(
+            message,
+            result,
+            "Telegram отказался принять файл из-за размера, поэтому даю прямую ссылку.",
+        )
 
 
 def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
@@ -281,7 +340,7 @@ async def run_video_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Отправляю файл...")
-        await message.answer_video(FSInputFile(result.path), caption=result.title)
+        await send_or_share_result(message, result)
         await message.answer("Готово.")
     except DownloadCancelled:
         await message.answer("Задача отменена.")
@@ -324,7 +383,7 @@ async def download_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await callback.message.answer_audio(FSInputFile(result.path), caption=result.title)
+        await send_or_share_result(callback.message, result)
         await callback.message.answer("Готово.")
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
@@ -368,7 +427,7 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await callback.message.answer_audio(FSInputFile(result.path), caption=result.title)
+        await send_or_share_result(callback.message, result)
         await callback.message.answer("Готово.")
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
@@ -450,10 +509,7 @@ async def run_playlist_download(
             return
         await finish_download_message(status_message, user_id, f"Отправляю файлов: {len(results)}...")
         for result in results:
-            if audio:
-                await message.answer_audio(FSInputFile(result.path), caption=result.title)
-            else:
-                await message.answer_video(FSInputFile(result.path), caption=result.title)
+            await send_or_share_result(message, result)
         await message.answer("Готово.")
     except DownloadCancelled:
         await message.answer("Задача отменена.")
@@ -471,5 +527,17 @@ async def run_playlist_download(
 
 
 async def main() -> None:
+    cleanup_task = asyncio.create_task(cleanup_expired_loop(shared_files))
+    file_server = None
+    if settings.public_base_url:
+        file_server = await start_file_share_server(settings.file_share_host, settings.file_share_port, shared_files)
+        logging.info("Direct download server is listening on %s:%s", settings.file_share_host, settings.file_share_port)
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
+        if file_server is not None:
+            await file_server.cleanup()

@@ -1,0 +1,20 @@
+from app.config import get_settings
+
+
+def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("TELEGRAM_UPLOAD_LIMIT_MB", "45")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://192.168.1.102:8088")
+    monkeypatch.setenv("FILE_SHARE_HOST", "127.0.0.1")
+    monkeypatch.setenv("FILE_SHARE_PORT", "9000")
+    monkeypatch.setenv("FILE_SHARE_TTL_HOURS", "12")
+    monkeypatch.setenv("FILE_SHARE_DIR", "/tmp/shared")
+
+    settings = get_settings()
+
+    assert settings.telegram_upload_limit_mb == 45
+    assert settings.public_base_url == "http://192.168.1.102:8088"
+    assert settings.file_share_host == "127.0.0.1"
+    assert settings.file_share_port == 9000
+    assert settings.file_share_ttl_hours == 12
+    assert settings.file_share_dir == "/tmp/shared"

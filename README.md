@@ -14,6 +14,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Lets a user request cancellation with `/cancel`.
 - Trims videos by start and end time.
 - Downloads limited playlist batches.
+- Gives a direct download link when Telegram cannot accept a large file.
 - Uses FFmpeg for merging and audio conversion.
 
 ## MVP Dialog
@@ -76,6 +77,20 @@ sudo systemctl restart media-downloader-bot
 ## Limits
 
 `MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_ITEMS` caps playlist batches so the Raspberry Pi stays responsive.
+`TELEGRAM_UPLOAD_LIMIT_MB` controls when the bot stops trying to upload through Telegram and gives a direct download link instead.
+
+## Direct Downloads
+
+When `PUBLIC_BASE_URL` is configured, the bot starts a small HTTP server and can share large files directly:
+
+```bash
+PUBLIC_BASE_URL=http://192.168.1.102:8088
+FILE_SHARE_HOST=0.0.0.0
+FILE_SHARE_PORT=8088
+FILE_SHARE_TTL_HOURS=24
+```
+
+The Telegram button opens the file in the browser, so the download goes to the current device: phone, tablet, or computer.
 
 ## Network Proxy
 

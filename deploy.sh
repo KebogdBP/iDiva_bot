@@ -30,6 +30,7 @@ rsync -az --delete \
   --exclude ".pytest_cache" \
   --exclude "deploy" \
   --exclude "downloads" \
+  --exclude "shared_downloads" \
   --exclude "*.pyc" \
   ./ "${REMOTE}:${REMOTE_DIR}/"
 

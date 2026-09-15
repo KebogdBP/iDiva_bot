@@ -12,10 +12,16 @@ class Settings:
     telegram_bot_token: str
     download_dir: str = "downloads"
     max_file_mb: int = 1900
+    telegram_upload_limit_mb: int = 49
     max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
     outbound_proxy_url: str | None = None
+    public_base_url: str | None = None
+    file_share_host: str = "0.0.0.0"
+    file_share_port: int = 8088
+    file_share_ttl_hours: int = 24
+    file_share_dir: str = "shared_downloads"
 
 
 def get_settings() -> Settings:
@@ -31,8 +37,14 @@ def get_settings() -> Settings:
         telegram_bot_token=token,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=int(os.getenv("MAX_FILE_MB", "1900")),
+        telegram_upload_limit_mb=int(os.getenv("TELEGRAM_UPLOAD_LIMIT_MB", "49")),
         max_playlist_items=int(os.getenv("MAX_PLAYLIST_ITEMS", "10")),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
         outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
+        public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip() or None,
+        file_share_host=os.getenv("FILE_SHARE_HOST", "0.0.0.0"),
+        file_share_port=int(os.getenv("FILE_SHARE_PORT", "8088")),
+        file_share_ttl_hours=int(os.getenv("FILE_SHARE_TTL_HOURS", "24")),
+        file_share_dir=os.getenv("FILE_SHARE_DIR", "shared_downloads"),
     )
