@@ -45,6 +45,11 @@ class TrimRequest:
     start: int | None = None
     end: int | None = None
 
+    def duration(self) -> int | None:
+        if self.end is None:
+            return None
+        return self.end - (self.start or 0)
+
 
 def extract_first_url(text: str) -> str | None:
     match = URL_RE.search(text)
@@ -152,10 +157,21 @@ def _base_opts(proxy_url: str | None = None) -> dict:
 
 
 class Downloader:
-    def __init__(self, download_dir: str, max_file_mb: int, proxy_url: str | None = None) -> None:
+    def __init__(
+        self,
+        download_dir: str,
+        max_file_mb: int,
+        proxy_url: str | None = None,
+        gif_max_seconds: int = 20,
+        gif_width: int = 480,
+        gif_fps: int = 12,
+    ) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
         self.proxy_url = proxy_url
+        self.gif_max_seconds = gif_max_seconds
+        self.gif_width = gif_width
+        self.gif_fps = gif_fps
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def analyze(self, url: str) -> MediaInfo:
@@ -170,6 +186,16 @@ class Downloader:
         should_cancel=None,
     ) -> DownloadResult:
         return await asyncio.to_thread(self._download_video_sync, url, quality, trim, on_progress, should_cancel)
+
+    async def download_gif(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(self._download_gif_sync, url, quality, trim, on_progress, should_cancel)
 
     async def download_audio(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
@@ -277,6 +303,58 @@ class Downloader:
             self.cleanup_workdir(workdir)
             raise
 
+    def _download_gif_sync(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        if quality not in VALID_VIDEO_QUALITIES:
+            raise ValueError(f"Unsupported video quality: {quality}")
+        if trim.start is None or trim.end is None:
+            raise ValueError("Для GIF нужно указать начальное и конечное время")
+        duration = trim.duration()
+        if duration is None or duration <= 0:
+            raise ValueError("Конечное время должно быть больше начального")
+        if duration > self.gif_max_seconds:
+            raise ValueError(f"GIF-фрагмент не должен быть длиннее {self.gif_max_seconds} секунд")
+
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            clean_url = clean_single_video_url(url)
+            height = quality if quality != "best" else None
+            if height:
+                fmt = f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/best[ext=mp4][height<={height}]/best[height<={height}]"
+            else:
+                fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            opts = {
+                **_base_opts(self.proxy_url),
+                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+                "format": fmt,
+                "merge_output_format": "mp4",
+                "noplaylist": True,
+                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=True)
+                filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+            if not filename.exists():
+                files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if not files:
+                    raise RuntimeError("Файл не был создан")
+                filename = files[0]
+            if on_progress:
+                on_progress(ProgressSnapshot(stage="Конвертация в GIF"))
+            gif_path = self._convert_video_to_gif(filename, trim, should_cancel)
+            self.assert_sendable(gif_path)
+            return DownloadResult(gif_path, info.get("title", "gif"), "gif")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
+
     def _trim_video_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> Path:
         if trim.start is not None and trim.end is not None and trim.end <= trim.start:
             raise ValueError("Конечное время должно быть больше начального")
@@ -307,6 +385,43 @@ class Downloader:
         if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
             details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
             raise RuntimeError(f"Не удалось обрезать видео: {details}")
+        input_path.unlink(missing_ok=True)
+        return output_path
+
+    def _convert_video_to_gif(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> Path:
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        duration = trim.duration()
+        if duration is None or duration <= 0:
+            raise ValueError("Конечное время должно быть больше начального")
+
+        output_path = input_path.with_name(f"{input_path.stem}.gif")
+        filter_graph = (
+            f"fps={self.gif_fps},scale={self.gif_width}:-1:flags=lanczos,"
+            "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+        )
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            str(trim.start or 0),
+            "-t",
+            str(duration),
+            "-i",
+            str(input_path),
+            "-vf",
+            filter_graph,
+            "-loop",
+            "0",
+            "-y",
+            str(output_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось создать GIF: {details}")
         input_path.unlink(missing_ok=True)
         return output_path
 

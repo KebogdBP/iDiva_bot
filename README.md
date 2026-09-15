@@ -13,6 +13,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Shows active job status with `/status`.
 - Lets a user request cancellation with `/cancel`.
 - Trims videos by start and end time.
+- Converts trimmed video fragments to GIF.
 - Downloads limited playlist batches.
 - Gives a direct download link when Telegram cannot accept a large file.
 - Uses FFmpeg for merging and audio conversion.
@@ -30,6 +31,7 @@ Bot shows:
 Video:
   best / 1080p / 720p / 480p
   full file / trim fragment
+  trim fragment to GIF
 
 Audio:
   original / MP3 320 / MP3 192 / MP3 128
@@ -91,6 +93,18 @@ FILE_SHARE_TTL_HOURS=24
 ```
 
 The Telegram button opens the file in the browser, so the download goes to the current device: phone, tablet, or computer.
+
+## GIF Fragments
+
+The bot can convert a trimmed video fragment to GIF. GIF output is intentionally limited:
+
+```bash
+GIF_MAX_SECONDS=20
+GIF_WIDTH=480
+GIF_FPS=12
+```
+
+These defaults keep conversion practical on Raspberry Pi and reduce oversized GIF files.
 
 ## Network Proxy
 

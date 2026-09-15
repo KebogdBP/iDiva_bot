@@ -43,6 +43,12 @@ def test_parse_time_input() -> None:
         parse_time_input("1:70")
 
 
+def test_trim_request_duration() -> None:
+    assert TrimRequest(start=10, end=15).duration() == 5
+    assert TrimRequest(start=None, end=15).duration() == 15
+    assert TrimRequest(start=10, end=None).duration() is None
+
+
 def test_format_bytes_per_second() -> None:
     assert format_bytes_per_second(None) is None
     assert format_bytes_per_second(500) == "500 B/s"
@@ -370,3 +376,87 @@ def test_trim_video_file_rejects_invalid_range(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Конечное время"):
         downloader._trim_video_file(source, TrimRequest(start=20, end=10))
+
+
+def test_convert_video_to_gif_builds_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10, gif_width=360, gif_fps=10)
+    source = downloader.download_dir / "job" / "source.mp4"
+    source.parent.mkdir()
+    source.write_bytes(b"video")
+    captured_cmd = []
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"gif")
+        return FakeCompleted()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    output = downloader._convert_video_to_gif(source, TrimRequest(start=10, end=15))
+
+    assert output.name == "source.gif"
+    assert "-ss" in captured_cmd
+    assert "10" in captured_cmd
+    assert "-t" in captured_cmd
+    assert "5" in captured_cmd
+    assert "-vf" in captured_cmd
+    filter_arg = captured_cmd[captured_cmd.index("-vf") + 1]
+    assert "fps=10,scale=360:-1:flags=lanczos" in filter_arg
+    assert "palettegen" in filter_arg
+    assert "paletteuse" in filter_arg
+    assert not source.exists()
+
+
+def test_download_gif_rejects_long_fragment(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10, gif_max_seconds=5)
+
+    with pytest.raises(ValueError, match="GIF-фрагмент"):
+        downloader._download_gif_sync("https://example.com/video", "480", TrimRequest(start=0, end=6))
+
+
+def test_download_gif_uses_video_download_and_returns_gif(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            output = Path(captured_opts["outtmpl"].replace("%(title).120s", "Video").replace("%(ext)s", "mp4"))
+            output.write_bytes(b"x" * 1024 * 1024)
+            return {"title": "Video", "ext": "mp4"}
+
+        def prepare_filename(self, info):
+            return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
+
+    def fake_convert(self, input_path: Path, trim: TrimRequest, should_cancel=None):
+        output = input_path.with_suffix(".gif")
+        output.write_bytes(b"x" * 1024 * 1024)
+        return output
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    monkeypatch.setattr(Downloader, "_convert_video_to_gif", fake_convert)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    result = downloader._download_gif_sync("https://example.com/video", "480", TrimRequest(start=1, end=3))
+
+    assert "[height<=480]" in captured_opts["format"]
+    assert captured_opts["noplaylist"] is True
+    assert result.kind == "gif"
+    assert result.path.suffix == ".gif"

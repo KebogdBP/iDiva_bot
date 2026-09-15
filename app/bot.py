@@ -25,7 +25,14 @@ logging.basicConfig(level=logging.INFO)
 settings = get_settings()
 bot = Bot(settings.telegram_bot_token, session=IPv4AiohttpSession(proxy=settings.outbound_proxy_url))
 dp = Dispatcher()
-downloader = Downloader(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
+downloader = Downloader(
+    settings.download_dir,
+    settings.max_file_mb,
+    proxy_url=settings.outbound_proxy_url,
+    gif_max_seconds=settings.gif_max_seconds,
+    gif_width=settings.gif_width,
+    gif_fps=settings.gif_fps,
+)
 jobs = JobStore()
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 pending_urls: dict[int, str] = {}
@@ -89,6 +96,8 @@ async def send_or_share_result(message: Message, result) -> bool:
     try:
         if result.kind == "video":
             await message.answer_video(FSInputFile(result.path), caption=result.title)
+        elif result.kind == "gif":
+            await message.answer_animation(FSInputFile(result.path), caption=result.title)
         elif result.kind == "audio":
             await message.answer_audio(FSInputFile(result.path), caption=result.title)
         else:
@@ -161,6 +170,7 @@ def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Скачать полностью", callback_data=f"video_full:{quality}")],
         [InlineKeyboardButton(text="Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
+        [InlineKeyboardButton(text="Обрезать в GIF", callback_data=f"video_gif:{quality}")],
         [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
     ])
 
@@ -250,6 +260,22 @@ async def ask_trim_start(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@dp.callback_query(F.data.startswith("video_gif:"))
+async def ask_gif_start(callback: CallbackQuery) -> None:
+    quality = callback.data.split(":", 1)[1]
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start", "output": "gif"}
+    await callback.message.edit_text(
+        f"Введи начальное время GIF. Например: 1:05\n"
+        f"Максимальная длина GIF: {settings.gif_max_seconds} сек."
+    )
+    await callback.answer()
+
+
 async def handle_trim_time(message: Message, trim_state: dict) -> None:
     try:
         value = parse_time_input(message.text or "")
@@ -267,11 +293,18 @@ async def handle_trim_time(message: Message, trim_state: dict) -> None:
     if value <= start:
         await message.answer("Конечное время должно быть больше начального.")
         return
+    if trim_state.get("output") == "gif" and value - start > settings.gif_max_seconds:
+        await message.answer(f"GIF-фрагмент должен быть не длиннее {settings.gif_max_seconds} секунд.")
+        return
     url = trim_state["url"]
     quality = trim_state["quality"]
     pending_trim.pop(message.from_user.id, None)
-    status = await message.answer("Скачиваю и обрезаю видео...")
-    await run_video_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
+    if trim_state.get("output") == "gif":
+        status = await message.answer("Скачиваю фрагмент и создаю GIF...")
+        await run_gif_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
+    else:
+        status = await message.answer("Скачиваю и обрезаю видео...")
+        await run_video_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
 
 
 @dp.callback_query(F.data == "mode:direct_audio")
@@ -347,6 +380,47 @@ async def run_video_download(
     except Exception as exc:
         logging.exception("Video download failed")
         await message.answer(f"Не получилось скачать видео: {exc}")
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
+        jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
+
+
+async def run_gif_download(
+    message: Message,
+    status_message: Message,
+    user_id: int,
+    url: str,
+    quality: str,
+    trim: TrimRequest,
+) -> None:
+    result = None
+    status_task = None
+    try:
+        jobs.start(user_id, JobKind.GIF, f"GIF {quality}")
+        status_task = asyncio.create_task(update_status_message(status_message, user_id))
+        result = await downloader.download_gif(
+            url,
+            quality,
+            trim=trim,
+            on_progress=lambda progress: jobs.update_progress(user_id, progress),
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await message.answer("Задача отменена.")
+            return
+        await finish_download_message(status_message, user_id, "Отправляю GIF...")
+        await send_or_share_result(message, result)
+        await message.answer("Готово.")
+    except DownloadCancelled:
+        await message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("GIF download failed")
+        await message.answer(f"Не получилось создать GIF: {exc}")
     finally:
         if result is not None:
             downloader.cleanup(result.path)

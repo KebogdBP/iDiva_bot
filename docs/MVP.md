@@ -17,6 +17,7 @@ Telegram bot that receives a media URL and returns a downloadable audio or video
 - `/status` and `/cancel`.
 - Progress updates for downloads.
 - Video trimming by start and end time.
+- GIF creation from a trimmed video fragment.
 - Limited playlist download for the first 3/5/10 audio items and first 3/5 video items.
 - Direct HTTP download links for files that are too large for Telegram upload.
 - systemd deployment to Raspberry Pi.

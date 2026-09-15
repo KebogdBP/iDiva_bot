@@ -22,6 +22,9 @@ class Settings:
     file_share_port: int = 8088
     file_share_ttl_hours: int = 24
     file_share_dir: str = "shared_downloads"
+    gif_max_seconds: int = 20
+    gif_width: int = 480
+    gif_fps: int = 12
 
 
 def get_settings() -> Settings:
@@ -47,4 +50,7 @@ def get_settings() -> Settings:
         file_share_port=int(os.getenv("FILE_SHARE_PORT", "8088")),
         file_share_ttl_hours=int(os.getenv("FILE_SHARE_TTL_HOURS", "24")),
         file_share_dir=os.getenv("FILE_SHARE_DIR", "shared_downloads"),
+        gif_max_seconds=int(os.getenv("GIF_MAX_SECONDS", "20")),
+        gif_width=int(os.getenv("GIF_WIDTH", "480")),
+        gif_fps=int(os.getenv("GIF_FPS", "12")),
     )

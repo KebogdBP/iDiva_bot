@@ -6,6 +6,7 @@ from threading import Lock
 
 class JobKind(StrEnum):
     VIDEO = "video"
+    GIF = "gif"
     AUDIO = "audio"
     DIRECT_AUDIO = "direct_audio"
     PLAYLIST_VIDEO = "playlist_video"

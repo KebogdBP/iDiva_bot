@@ -9,6 +9,9 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("FILE_SHARE_PORT", "9000")
     monkeypatch.setenv("FILE_SHARE_TTL_HOURS", "12")
     monkeypatch.setenv("FILE_SHARE_DIR", "/tmp/shared")
+    monkeypatch.setenv("GIF_MAX_SECONDS", "15")
+    monkeypatch.setenv("GIF_WIDTH", "360")
+    monkeypatch.setenv("GIF_FPS", "10")
 
     settings = get_settings()
 
@@ -18,3 +21,6 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.file_share_port == 9000
     assert settings.file_share_ttl_hours == 12
     assert settings.file_share_dir == "/tmp/shared"
+    assert settings.gif_max_seconds == 15
+    assert settings.gif_width == 360
+    assert settings.gif_fps == 10
