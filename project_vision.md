@@ -107,19 +107,21 @@ The current MVP includes:
 - audio download as original format or MP3;
 - direct audio parser for public pages;
 - FFmpeg support;
+- per-user job lock;
+- progress/status messages;
+- `/status` and `/cancel`;
+- video trimming;
+- limited playlist downloads;
 - max file size guard;
 - systemd deployment script for Raspberry Pi;
 - basic tests for helper functions.
 
 The current MVP intentionally does not include:
 
-- playlist downloading;
-- trimming by start and end time;
 - user accounts or payments;
 - admin dashboard;
 - cloud file hosting;
 - database-backed job queue;
-- progress bar with exact percentage;
 - cookies/proxy management UI.
 
 These features are planned after the basic bot is stable.
@@ -303,4 +305,3 @@ The MVP is successful when:
 - temporary files are cleaned after sending;
 - errors are understandable to a non-technical user;
 - a new developer can run tests locally and understand the file structure.
-

@@ -30,6 +30,7 @@ class MediaInfo:
     title: str
     duration: int | None
     is_playlist: bool
+    entry_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,26 @@ class Downloader:
     async def download_direct_audio(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_direct_audio_sync, file, on_progress, should_cancel)
 
+    async def download_playlist_audio(
+        self,
+        url: str,
+        limit: int,
+        quality: str,
+        on_progress=None,
+        should_cancel=None,
+    ) -> list[DownloadResult]:
+        return await asyncio.to_thread(self._download_playlist_audio_sync, url, limit, quality, on_progress, should_cancel)
+
+    async def download_playlist_video(
+        self,
+        url: str,
+        limit: int,
+        quality: str,
+        on_progress=None,
+        should_cancel=None,
+    ) -> list[DownloadResult]:
+        return await asyncio.to_thread(self._download_playlist_video_sync, url, limit, quality, on_progress, should_cancel)
+
     def assert_sendable(self, path: Path) -> None:
         size_mb = path.stat().st_size / 1024 / 1024
         if size_mb > self.max_file_mb:
@@ -205,7 +226,8 @@ class Downloader:
         is_playlist = bool(entries)
         title = info.get("title") or info.get("playlist_title") or "Медиа"
         duration = info.get("duration")
-        return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist)
+        entry_count = len(entries) if entries else None
+        return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist, entry_count=entry_count)
 
     def _download_video_sync(
         self,
@@ -361,6 +383,88 @@ class Downloader:
                 raise RuntimeError("Файл слишком маленький или пустой")
             self.assert_sendable(path)
             return DownloadResult(path, file.title, "audio")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
+
+    def _check_playlist_limit(self, limit: int) -> None:
+        if limit < 1 or limit > 10:
+            raise ValueError("Playlist limit must be between 1 and 10")
+
+    def _download_playlist_audio_sync(
+        self,
+        url: str,
+        limit: int,
+        quality: str,
+        on_progress=None,
+        should_cancel=None,
+    ) -> list[DownloadResult]:
+        self._check_playlist_limit(limit)
+        if quality not in {"320", "192", "128"}:
+            raise ValueError(f"Unsupported playlist audio quality: {quality}")
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            opts = {
+                **_base_opts(),
+                "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
+                "format": "bestaudio/best",
+                "noplaylist": False,
+                "playlist_items": f"1-{limit}",
+                "ignoreerrors": True,
+                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": quality,
+                }],
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            title = info.get("title") or info.get("playlist_title") or "playlist"
+            files = sorted(workdir.glob("*.mp3"))
+            if not files:
+                raise RuntimeError("Файлы плейлиста не были созданы")
+            for path in files:
+                self.assert_sendable(path)
+            return [DownloadResult(path, path.stem, "audio") for path in files[:limit]]
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
+
+    def _download_playlist_video_sync(
+        self,
+        url: str,
+        limit: int,
+        quality: str,
+        on_progress=None,
+        should_cancel=None,
+    ) -> list[DownloadResult]:
+        self._check_playlist_limit(limit)
+        if quality not in {"720", "480"}:
+            raise ValueError(f"Unsupported playlist video quality: {quality}")
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            fmt = f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/best[ext=mp4][height<={quality}]/best[height<={quality}]"
+            opts = {
+                **_base_opts(),
+                "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
+                "format": fmt,
+                "merge_output_format": "mp4",
+                "noplaylist": False,
+                "playlist_items": f"1-{limit}",
+                "ignoreerrors": True,
+                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            files = sorted(workdir.glob("*.mp4"))
+            if not files:
+                raise RuntimeError("Видео плейлиста не были созданы")
+            for path in files:
+                self.assert_sendable(path)
+            return [DownloadResult(path, path.stem, "video") for path in files[:limit]]
         except Exception:
             self.cleanup_workdir(workdir)
             raise

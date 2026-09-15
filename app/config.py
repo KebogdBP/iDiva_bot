@@ -12,6 +12,7 @@ class Settings:
     telegram_bot_token: str
     download_dir: str = "downloads"
     max_file_mb: int = 1900
+    max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
 
@@ -29,6 +30,7 @@ def get_settings() -> Settings:
         telegram_bot_token=token,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=int(os.getenv("MAX_FILE_MB", "1900")),
+        max_playlist_items=int(os.getenv("MAX_PLAYLIST_ITEMS", "10")),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
     )

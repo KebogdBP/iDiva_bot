@@ -10,6 +10,10 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Downloads video as MP4.
 - Downloads audio as original format or MP3 320/192/128 kbps.
 - Finds direct MP3/M4A/OGG/WAV links on regular web pages.
+- Shows active job status with `/status`.
+- Lets a user request cancellation with `/cancel`.
+- Trims videos by start and end time.
+- Downloads limited playlist batches.
 - Uses FFmpeg for merging and audio conversion.
 
 ## MVP Dialog
@@ -24,9 +28,14 @@ Bot shows:
 
 Video:
   best / 1080p / 720p / 480p
+  full file / trim fragment
 
 Audio:
   original / MP3 320 / MP3 192 / MP3 128
+
+Playlist:
+  first 3 / 5 / 10 audio files
+  first 3 / 5 video files
 ```
 
 ## Local Run
@@ -66,4 +75,4 @@ sudo systemctl restart media-downloader-bot
 
 ## Limits
 
-`MAX_FILE_MB` protects Telegram delivery from oversized files. Playlist download and trimming are planned next, but intentionally not exposed in the first deployed MVP.
+`MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_ITEMS` caps playlist batches so the Raspberry Pi stays responsive.

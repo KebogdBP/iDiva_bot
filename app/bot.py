@@ -46,15 +46,28 @@ async def finish_download_message(message: Message, user_id: int, text: str) -> 
         await message.edit_text(text)
 
 
-def action_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
+    buttons = [
         [
             InlineKeyboardButton(text="Видео", callback_data="mode:video"),
             InlineKeyboardButton(text="Аудио", callback_data="mode:audio"),
         ],
         [InlineKeyboardButton(text="Найти MP3 на странице", callback_data="mode:direct_audio")],
-        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
-    ])
+    ]
+    if is_playlist:
+        buttons.extend([
+            [
+                InlineKeyboardButton(text="Первые 3 MP3", callback_data="playlist_audio:3:192"),
+                InlineKeyboardButton(text="Первые 5 MP3", callback_data="playlist_audio:5:192"),
+            ],
+            [InlineKeyboardButton(text="Первые 10 MP3", callback_data="playlist_audio:10:192")],
+            [
+                InlineKeyboardButton(text="Первые 3 видео 720p", callback_data="playlist_video:3:720"),
+                InlineKeyboardButton(text="Первые 5 видео 480p", callback_data="playlist_video:5:480"),
+            ],
+        ])
+    buttons.append([InlineKeyboardButton(text="Отмена", callback_data="cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def video_keyboard() -> InlineKeyboardMarkup:
@@ -129,10 +142,10 @@ async def handle_text(message: Message) -> None:
     try:
         info = await downloader.analyze(url)
         pending_urls[message.from_user.id] = url
-        playlist_note = "\nПлейлисты в этой MVP-версии пока скачиваем как одиночную ссылку." if info.is_playlist else ""
+        playlist_note = f"\nПлейлист: {info.entry_count or 'неизвестно'} элементов. MVP скачивает первые элементы с лимитом." if info.is_playlist else ""
         await status.edit_text(
             f"Нашел: {info.title}\nДлительность: {format_time(info.duration)}{playlist_note}\n\nЧто скачать?",
-            reply_markup=action_keyboard(),
+            reply_markup=action_keyboard(info.is_playlist),
         )
     except Exception as exc:
         logging.exception("Analyze failed")
@@ -365,6 +378,91 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
     finally:
         if result is not None:
             downloader.cleanup(result.path)
+        jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
+
+
+@dp.callback_query(F.data.startswith("playlist_audio:"))
+async def download_playlist_audio(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    _, raw_limit, quality = callback.data.split(":", 2)
+    limit = min(int(raw_limit), settings.max_playlist_items)
+    await callback.message.edit_text(f"Скачиваю первые {limit} треков в MP3 {quality}...")
+    await callback.answer()
+    await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=True)
+
+
+@dp.callback_query(F.data.startswith("playlist_video:"))
+async def download_playlist_video(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    _, raw_limit, quality = callback.data.split(":", 2)
+    limit = min(int(raw_limit), settings.max_playlist_items)
+    await callback.message.edit_text(f"Скачиваю первые {limit} видео в {quality}p...")
+    await callback.answer()
+    await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=False)
+
+
+async def run_playlist_download(
+    message: Message,
+    status_message: Message,
+    user_id: int,
+    url: str,
+    limit: int,
+    quality: str,
+    audio: bool,
+) -> None:
+    results = []
+    status_task = None
+    kind = JobKind.PLAYLIST_AUDIO if audio else JobKind.PLAYLIST_VIDEO
+    label = f"плейлист {'MP3' if audio else 'видео'} x{limit}"
+    try:
+        jobs.start(user_id, kind, label)
+        status_task = asyncio.create_task(update_status_message(status_message, user_id))
+        if audio:
+            results = await downloader.download_playlist_audio(
+                url,
+                limit,
+                quality,
+                on_progress=lambda progress: jobs.update_progress(user_id, progress),
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        else:
+            results = await downloader.download_playlist_video(
+                url,
+                limit,
+                quality,
+                on_progress=lambda progress: jobs.update_progress(user_id, progress),
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await message.answer("Задача отменена.")
+            return
+        await finish_download_message(status_message, user_id, f"Отправляю файлов: {len(results)}...")
+        for result in results:
+            if audio:
+                await message.answer_audio(FSInputFile(result.path), caption=result.title)
+            else:
+                await message.answer_video(FSInputFile(result.path), caption=result.title)
+        await message.answer("Готово.")
+    except DownloadCancelled:
+        await message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Playlist download failed")
+        await message.answer(f"Не получилось скачать плейлист: {exc}")
+    finally:
+        if results:
+            downloader.cleanup(results[0].path)
         jobs.finish(user_id)
         if status_task is not None:
             status_task.cancel()

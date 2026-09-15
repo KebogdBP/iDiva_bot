@@ -13,13 +13,17 @@ Telegram bot that receives a media URL and returns a downloadable audio or video
 - Audio output presets: original, MP3 320, MP3 192, MP3 128.
 - Direct audio fallback parser for pages with visible MP3/M4A/OGG/WAV links.
 - File-size guard before sending to Telegram.
+- Per-user active job lock.
+- `/status` and `/cancel`.
+- Progress updates for downloads.
+- Video trimming by start and end time.
+- Limited playlist download for the first 3/5/10 audio items and first 3/5 video items.
 - systemd deployment to Raspberry Pi.
 - Python 3.12/3.13 runtime target.
 
-## Next MVP Items
+## Post-MVP Items
 
-- Real progress updates while `yt-dlp` downloads.
-- Playlist item selection with a strict item limit.
-- Video trimming dialog: start time and end time.
-- Per-user job locks so one user cannot start many downloads at once.
+- Rich playlist item selection by arbitrary indexes and ranges.
 - Periodic cleanup for abandoned download folders.
+- Persistent job queue through SQLite.
+- Admin commands and usage limits.

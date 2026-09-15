@@ -156,6 +156,7 @@ Tasks:
 - Add `/status`.
 - Add `/cancel`.
 - Prevent one user from launching too many jobs.
+- Status: implemented in MVP.
 
 Expected result:
 
@@ -202,6 +203,7 @@ Implementation notes:
 - Keep trimming logic outside handlers.
 - Use FFmpeg with H.264 + AAC output for compatibility.
 - Validate that end time is greater than start time.
+- Status: implemented in MVP.
 
 ## Phase 6: Playlists
 
@@ -233,6 +235,7 @@ Implementation notes:
 - Playlists can be expensive.
 - Always limit item count.
 - Use `ignoreerrors=True` so one broken item does not fail the entire playlist.
+- Status: implemented in MVP with first-item batch limits.
 
 ## Phase 7: Direct Audio Parser Improvements
 

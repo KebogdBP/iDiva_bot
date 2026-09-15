@@ -226,6 +226,85 @@ def test_video_download_cleans_workdir_on_ytdlp_failure(
     assert list(downloader.download_dir.iterdir()) == []
 
 
+def test_playlist_audio_uses_limit_and_quality(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            workdir = Path(captured_opts["outtmpl"]).parent
+            workdir.mkdir(parents=True, exist_ok=True)
+            (workdir / "001 - One.mp3").write_bytes(b"x" * 1024 * 1024)
+            (workdir / "002 - Two.mp3").write_bytes(b"x" * 1024 * 1024)
+            return {"title": "Playlist"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    results = downloader._download_playlist_audio_sync("https://example.com/list", 2, "192")
+
+    assert captured_opts["playlist_items"] == "1-2"
+    assert captured_opts["noplaylist"] is False
+    assert captured_opts["postprocessors"][0]["preferredquality"] == "192"
+    assert [result.title for result in results] == ["001 - One", "002 - Two"]
+
+
+def test_playlist_video_uses_limit_and_quality(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            workdir = Path(captured_opts["outtmpl"]).parent
+            workdir.mkdir(parents=True, exist_ok=True)
+            (workdir / "001 - One.mp4").write_bytes(b"x" * 1024 * 1024)
+            return {"title": "Playlist"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    results = downloader._download_playlist_video_sync("https://example.com/list", 1, "720")
+
+    assert captured_opts["playlist_items"] == "1-1"
+    assert "[height<=720]" in captured_opts["format"]
+    assert len(results) == 1
+
+
+def test_playlist_rejects_invalid_limits_and_quality(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    with pytest.raises(ValueError, match="Playlist limit"):
+        downloader._download_playlist_audio_sync("https://example.com/list", 11, "192")
+
+    with pytest.raises(ValueError, match="Unsupported playlist audio quality"):
+        downloader._download_playlist_audio_sync("https://example.com/list", 1, "original")
+
+    with pytest.raises(ValueError, match="Unsupported playlist video quality"):
+        downloader._download_playlist_video_sync("https://example.com/list", 1, "1080")
+
+
 def test_trim_video_file_builds_ffmpeg_command(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

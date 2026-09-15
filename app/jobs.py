@@ -8,6 +8,8 @@ class JobKind(StrEnum):
     VIDEO = "video"
     AUDIO = "audio"
     DIRECT_AUDIO = "direct_audio"
+    PLAYLIST_VIDEO = "playlist_video"
+    PLAYLIST_AUDIO = "playlist_audio"
 
 
 class JobStatus(StrEnum):
