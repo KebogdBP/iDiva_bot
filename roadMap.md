@@ -379,6 +379,7 @@ A non-technical user can use the bot without reading documentation.
 Before pushing:
 
 ```bash
+pip install -r requirements-dev.txt
 PYTHONPATH=. pytest -q
 python -m compileall app
 git status --short
@@ -397,4 +398,3 @@ After deploying:
 ```bash
 ssh rpi 'sudo journalctl -u media-downloader-bot -n 80 --no-pager'
 ```
-

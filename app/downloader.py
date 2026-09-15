@@ -1,10 +1,10 @@
 import asyncio
-import os
 import re
 import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import yt_dlp
 import requests
@@ -12,7 +12,10 @@ import requests
 from .audio_parser import DirectAudioFile, find_direct_audio_links
 
 
-URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
+TRAILING_URL_PUNCTUATION = ".,!?;:"
+VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
+VALID_AUDIO_QUALITIES = {"original", "320", "192", "128"}
 
 
 @dataclass(frozen=True)
@@ -32,14 +35,17 @@ class DownloadResult:
 
 def extract_first_url(text: str) -> str | None:
     match = URL_RE.search(text)
-    return match.group(0).strip() if match else None
+    return match.group(0).rstrip(TRAILING_URL_PUNCTUATION) if match else None
 
 
 def clean_single_video_url(url: str) -> str:
-    url = re.sub(r"([&?])list=[^&]+", "", url)
-    url = re.sub(r"([&?])start_radio=[^&]+", "", url)
-    url = re.sub(r"([&?])index=[^&]+", "", url)
-    return url.rstrip("?&")
+    parsed = urlsplit(url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key not in {"list", "start_radio", "index"}
+    ]
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
 
 def safe_name(value: str, fallback: str = "media") -> str:
@@ -72,7 +78,7 @@ def _base_opts() -> dict:
 
 class Downloader:
     def __init__(self, download_dir: str, max_file_mb: int) -> None:
-        self.download_dir = Path(download_dir)
+        self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
@@ -98,9 +104,17 @@ class Downloader:
 
     def cleanup(self, path: Path) -> None:
         try:
-            workdir = path.parent
-            if workdir.is_relative_to(self.download_dir.resolve()):
+            workdir = path.resolve().parent
+            if workdir != self.download_dir and workdir.is_relative_to(self.download_dir):
                 shutil.rmtree(workdir, ignore_errors=True)
+        except Exception:
+            pass
+
+    def cleanup_workdir(self, workdir: Path) -> None:
+        try:
+            resolved = workdir.resolve()
+            if resolved != self.download_dir and resolved.is_relative_to(self.download_dir):
+                shutil.rmtree(resolved, ignore_errors=True)
         except Exception:
             pass
 
@@ -115,80 +129,103 @@ class Downloader:
         return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist)
 
     def _download_video_sync(self, url: str, quality: str) -> DownloadResult:
+        if quality not in VALID_VIDEO_QUALITIES:
+            raise ValueError(f"Unsupported video quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
-        clean_url = clean_single_video_url(url)
-        height = quality if quality != "best" else None
-        if height:
-            fmt = f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/best[ext=mp4][height<={height}]/best[height<={height}]"
-        else:
-            fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-        opts = {
-            **_base_opts(),
-            "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-            "format": fmt,
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(clean_url, download=True)
-            filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
-        if not filename.exists():
-            files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if not files:
-                raise RuntimeError("Файл не был создан")
-            filename = files[0]
-        self.assert_sendable(filename)
-        return DownloadResult(filename, info.get("title", "video"), "video")
+        try:
+            clean_url = clean_single_video_url(url)
+            height = quality if quality != "best" else None
+            if height:
+                fmt = f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/best[ext=mp4][height<={height}]/best[height<={height}]"
+            else:
+                fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            opts = {
+                **_base_opts(),
+                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+                "format": fmt,
+                "merge_output_format": "mp4",
+                "noplaylist": True,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=True)
+                filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+            if not filename.exists():
+                files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if not files:
+                    raise RuntimeError("Файл не был создан")
+                filename = files[0]
+            self.assert_sendable(filename)
+            return DownloadResult(filename, info.get("title", "video"), "video")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
 
     def _download_audio_sync(self, url: str, quality: str) -> DownloadResult:
+        if quality not in VALID_AUDIO_QUALITIES:
+            raise ValueError(f"Unsupported audio quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
-        clean_url = clean_single_video_url(url)
-        if quality == "original":
-            opts = {
-                **_base_opts(),
-                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-                "format": "bestaudio/best",
-                "noplaylist": True,
-            }
-        else:
-            opts = {
-                **_base_opts(),
-                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-                "format": "bestaudio/best",
-                "noplaylist": True,
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": quality,
-                }],
-            }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(clean_url, download=True)
-        files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not files:
-            raise RuntimeError("Аудиофайл не был создан")
-        filename = files[0]
-        self.assert_sendable(filename)
-        return DownloadResult(filename, info.get("title", "audio"), "audio")
+        try:
+            clean_url = clean_single_video_url(url)
+            if quality == "original":
+                opts = {
+                    **_base_opts(),
+                    "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+                    "format": "bestaudio/best",
+                    "noplaylist": True,
+                }
+            else:
+                opts = {
+                    **_base_opts(),
+                    "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+                    "format": "bestaudio/best",
+                    "noplaylist": True,
+                    "postprocessors": [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": quality,
+                    }],
+                }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=True)
+            files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not files:
+                raise RuntimeError("Аудиофайл не был создан")
+            filename = files[0]
+            self.assert_sendable(filename)
+            return DownloadResult(filename, info.get("title", "audio"), "audio")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
 
     def _download_direct_audio_sync(self, file: DirectAudioFile) -> DownloadResult:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
-        path = workdir / safe_name(file.filename, "audio.mp3")
-        response = requests.get(
-            file.url,
-            headers={"User-Agent": "Mozilla/5.0", "Referer": file.url},
-            stream=True,
-            timeout=60,
-        )
-        response.raise_for_status()
-        with path.open("wb") as handle:
-            for chunk in response.iter_content(chunk_size=1024 * 128):
-                if chunk:
-                    handle.write(chunk)
-        if path.stat().st_size < 10 * 1024:
-            raise RuntimeError("Файл слишком маленький или пустой")
-        self.assert_sendable(path)
-        return DownloadResult(path, file.title, "audio")
+        try:
+            path = workdir / safe_name(file.filename, "audio.mp3")
+            response = requests.get(
+                file.url,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": file.url},
+                stream=True,
+                timeout=60,
+            )
+            response.raise_for_status()
+            content_length = int(response.headers.get("content-length") or 0)
+            if content_length and content_length > self.max_file_mb * 1024 * 1024:
+                raise RuntimeError(f"Файл слишком большой: {content_length / 1024 / 1024:.1f} MB")
+            downloaded = 0
+            with path.open("wb") as handle:
+                for chunk in response.iter_content(chunk_size=1024 * 128):
+                    if chunk:
+                        downloaded += len(chunk)
+                        if downloaded > self.max_file_mb * 1024 * 1024:
+                            raise RuntimeError("Файл превысил допустимый размер во время скачивания")
+                        handle.write(chunk)
+            if path.stat().st_size < 10 * 1024:
+                raise RuntimeError("Файл слишком маленький или пустой")
+            self.assert_sendable(path)
+            return DownloadResult(path, file.title, "audio")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise

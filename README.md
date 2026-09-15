@@ -41,6 +41,13 @@ cp .env.example .env
 python -m app
 ```
 
+Run tests locally with:
+
+```bash
+pip install -r requirements-dev.txt
+PYTHONPATH=. pytest -q
+```
+
 ## Server Run
 
 The deployment uses a systemd service named `media-downloader-bot`.

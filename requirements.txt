@@ -3,4 +3,3 @@ python-dotenv==1.0.1
 yt-dlp==2026.8.19
 requests==2.32.3
 beautifulsoup4==4.12.3
-pytest==8.3.4

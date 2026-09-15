@@ -44,6 +44,19 @@ def find_direct_audio_links(url: str) -> tuple[list[DirectAudioFile], str]:
     page_title = _safe_filename(page_title)
     links: list[str] = []
     seen: set[str] = set()
+
+    def add_link(raw_url: str) -> None:
+        full_url = raw_url if raw_url.startswith("http") else urljoin(url, raw_url)
+        key = full_url.split("?", 1)[0]
+        if key not in seen:
+            seen.add(key)
+            links.append(full_url)
+
+    for tag in soup.find_all(["audio", "source"]):
+        src = tag.get("src") or tag.get("data-src")
+        if src:
+            add_link(src)
+
     patterns = [
         r"(https?://[^\s\"'<>]+\.(?:mp3|m4a|ogg|wav)(?:\?[^\s\"'<>]*)?)",
         r"data-(?:src|url|audio|file|mp3)=[\"']([^\"']+\.(?:mp3|m4a|ogg|wav)(?:\?[^\"']*)?)[\"']",
@@ -52,20 +65,7 @@ def find_direct_audio_links(url: str) -> tuple[list[DirectAudioFile], str]:
     ]
     for pattern in patterns:
         for match in re.findall(pattern, response.text, re.IGNORECASE):
-            full_url = match if match.startswith("http") else urljoin(url, match)
-            key = full_url.split("?", 1)[0]
-            if key not in seen:
-                seen.add(key)
-                links.append(full_url)
-
-    for tag in soup.find_all(["audio", "source"]):
-        src = tag.get("src") or tag.get("data-src")
-        if src:
-            full_url = urljoin(url, src)
-            key = full_url.split("?", 1)[0]
-            if key not in seen:
-                seen.add(key)
-                links.append(full_url)
+            add_link(match)
 
     result: list[DirectAudioFile] = []
     for index, link in enumerate(links, 1):

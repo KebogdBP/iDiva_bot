@@ -1,12 +1,19 @@
-from app.downloader import clean_single_video_url, extract_first_url, format_time, safe_name
+from pathlib import Path
+
+import pytest
+
+from app.audio_parser import find_direct_audio_links
+from app.downloader import Downloader, clean_single_video_url, extract_first_url, format_time, safe_name
 
 
 def test_extract_first_url() -> None:
     assert extract_first_url("go https://youtu.be/abc now") == "https://youtu.be/abc"
+    assert extract_first_url("go https://youtu.be/abc, now") == "https://youtu.be/abc"
 
 
 def test_clean_single_video_url_removes_playlist_parameters() -> None:
     assert clean_single_video_url("https://youtube.com/watch?v=abc&list=xyz&index=2") == "https://youtube.com/watch?v=abc"
+    assert clean_single_video_url("https://youtube.com/watch?list=xyz&v=abc") == "https://youtube.com/watch?v=abc"
 
 
 def test_format_time() -> None:
@@ -16,3 +23,154 @@ def test_format_time() -> None:
 
 def test_safe_name() -> None:
     assert safe_name('bad/name:"x"') == "bad_name__x_"
+
+
+def test_cleanup_removes_job_directory(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+    job_dir = downloader.download_dir / "job"
+    job_dir.mkdir()
+    file_path = job_dir / "file.mp3"
+    file_path.write_bytes(b"ok")
+
+    downloader.cleanup(file_path)
+
+    assert not job_dir.exists()
+
+
+def test_cleanup_keeps_download_root(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+    file_path = downloader.download_dir / "file.mp3"
+    file_path.write_bytes(b"ok")
+
+    downloader.cleanup(file_path)
+
+    assert downloader.download_dir.exists()
+
+
+def test_invalid_quality_is_rejected_before_ytdlp(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+
+    with pytest.raises(ValueError, match="Unsupported video quality"):
+        downloader._download_video_sync("https://example.com/video", "144")
+
+    with pytest.raises(ValueError, match="Unsupported audio quality"):
+        downloader._download_audio_sync("https://example.com/video", "999")
+
+
+def test_direct_audio_parser_finds_and_deduplicates_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    html = """
+    <html>
+      <head><title>Album - Site</title></head>
+      <body>
+        <audio src="/media/song.mp3?token=1"></audio>
+        <a data-src="/media/song.mp3?token=2">same</a>
+        <script>source: "https://cdn.example.com/track.m4a"</script>
+      </body>
+    </html>
+    """
+
+    class FakeResponse:
+        text = html
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_get(*args, **kwargs):
+        return FakeResponse()
+
+    monkeypatch.setattr("app.audio_parser.requests.get", fake_get)
+
+    files, title = find_direct_audio_links("https://example.com/page")
+
+    assert title == "Album"
+    assert [file.url for file in files] == [
+        "https://example.com/media/song.mp3?token=1",
+        "https://cdn.example.com/track.m4a",
+    ]
+
+
+def test_direct_audio_download_rejects_large_content_length(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+
+    class FakeResponse:
+        headers = {"content-length": str(2 * 1024 * 1024)}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int):
+            yield b"x"
+
+    monkeypatch.setattr("app.downloader.requests.get", lambda *args, **kwargs: FakeResponse())
+
+    from app.audio_parser import DirectAudioFile
+
+    with pytest.raises(RuntimeError, match="слишком большой"):
+        downloader._download_direct_audio_sync(DirectAudioFile("https://example.com/a.mp3", "a", "a.mp3"))
+
+    assert list(downloader.download_dir.iterdir()) == []
+
+
+def test_video_download_uses_quality_limited_format(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            output = Path(captured_opts["outtmpl"].replace("%(title).120s", "Video").replace("%(ext)s", "mp4"))
+            output.write_bytes(b"x" * 1024 * 1024)
+            return {"title": "Video", "ext": "mp4"}
+
+        def prepare_filename(self, info):
+            return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    result = downloader._download_video_sync("https://youtube.com/watch?v=abc&list=playlist", "720")
+
+    assert "[height<=720]" in captured_opts["format"]
+    assert captured_opts["noplaylist"] is True
+    assert result.path.exists()
+
+
+def test_video_download_cleans_workdir_on_ytdlp_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            Path(self.opts["outtmpl"]).parent.mkdir(parents=True, exist_ok=True)
+            (Path(self.opts["outtmpl"]).parent / "partial.part").write_bytes(b"partial")
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            raise RuntimeError("yt-dlp failed")
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    with pytest.raises(RuntimeError, match="yt-dlp failed"):
+        downloader._download_video_sync("https://example.com/video", "best")
+
+    assert list(downloader.download_dir.iterdir()) == []

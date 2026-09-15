@@ -18,6 +18,11 @@ pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 
 
+def forget_user_state(user_id: int) -> None:
+    pending_urls.pop(user_id, None)
+    pending_direct_audio.pop(user_id, None)
+
+
 def action_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
@@ -88,7 +93,7 @@ async def handle_text(message: Message) -> None:
 
 @dp.callback_query(F.data == "cancel")
 async def cancel(callback: CallbackQuery) -> None:
-    pending_urls.pop(callback.from_user.id, None)
+    forget_user_state(callback.from_user.id)
     await callback.message.edit_text("Отменено.")
     await callback.answer()
 
@@ -144,14 +149,17 @@ async def download_video(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
     await callback.message.edit_text("Скачиваю видео. Это может занять пару минут...")
     await callback.answer()
+    result = None
     try:
         result = await downloader.download_video(url, quality)
         await callback.message.answer_video(FSInputFile(result.path), caption=result.title)
         await callback.message.answer("Готово.")
-        downloader.cleanup(result.path)
     except Exception as exc:
         logging.exception("Video download failed")
         await callback.message.answer(f"Не получилось скачать видео: {exc}")
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
 
 
 @dp.callback_query(F.data.startswith("audio:"))
@@ -164,14 +172,17 @@ async def download_audio(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
     await callback.message.edit_text("Скачиваю аудио. Это может занять пару минут...")
     await callback.answer()
+    result = None
     try:
         result = await downloader.download_audio(url, quality)
         await callback.message.answer_audio(FSInputFile(result.path), caption=result.title)
         await callback.message.answer("Готово.")
-        downloader.cleanup(result.path)
     except Exception as exc:
         logging.exception("Audio download failed")
         await callback.message.answer(f"Не получилось скачать аудио: {exc}")
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
 
 
 @dp.callback_query(F.data.startswith("direct:"))
@@ -186,14 +197,17 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
         return
     await callback.message.edit_text("Скачиваю аудиофайл...")
     await callback.answer()
+    result = None
     try:
         result = await downloader.download_direct_audio(item)
         await callback.message.answer_audio(FSInputFile(result.path), caption=result.title)
         await callback.message.answer("Готово.")
-        downloader.cleanup(result.path)
     except Exception as exc:
         logging.exception("Direct audio download failed")
         await callback.message.answer(f"Не получилось скачать файл: {exc}")
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
 
 
 async def main() -> None:
