@@ -81,6 +81,8 @@ sudo systemctl restart media-downloader-bot
 `MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_ITEMS` caps playlist batches so the Raspberry Pi stays responsive.
 `TELEGRAM_UPLOAD_LIMIT_MB` controls when the bot stops trying to upload through Telegram and gives a direct download link instead.
 
+For files larger than the public Bot API limit, see [Large Telegram Uploads](docs/LARGE_TELEGRAM_UPLOADS.md).
+
 ## Direct Downloads
 
 When `PUBLIC_BASE_URL` is configured, the bot starts a small HTTP server and can share large files directly:

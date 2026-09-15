@@ -3,6 +3,7 @@ from app.config import get_settings
 
 def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081")
     monkeypatch.setenv("TELEGRAM_UPLOAD_LIMIT_MB", "45")
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://192.168.1.102:8088")
     monkeypatch.setenv("FILE_SHARE_HOST", "127.0.0.1")
@@ -15,6 +16,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
 
     settings = get_settings()
 
+    assert settings.telegram_api_base_url == "http://127.0.0.1:8081"
     assert settings.telegram_upload_limit_mb == 45
     assert settings.public_base_url == "http://192.168.1.102:8088"
     assert settings.file_share_host == "127.0.0.1"
@@ -24,3 +26,13 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.gif_max_seconds == 15
     assert settings.gif_width == 360
     assert settings.gif_fps == 10
+
+
+def test_get_settings_raises_upload_limit_for_local_bot_api(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081")
+    monkeypatch.delenv("TELEGRAM_UPLOAD_LIMIT_MB", raising=False)
+
+    settings = get_settings()
+
+    assert settings.telegram_upload_limit_mb == 1900

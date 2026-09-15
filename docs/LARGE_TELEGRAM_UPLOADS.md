@@ -1,0 +1,61 @@
+# Large Telegram Uploads
+
+## Why Large Files Fail
+
+The public Telegram Bot API endpoint at `https://api.telegram.org` limits bot uploads to about 50 MB.
+When the bot tries to send a larger file, Telegram can return `Request Entity Too Large`.
+
+To make the server upload large files back into the chat, run a local Telegram Bot API server and point the bot to it.
+Telegram documents local Bot API mode as supporting uploads up to 2000 MB.
+
+## Required Telegram Credentials
+
+Local Bot API server requires:
+
+- `TELEGRAM_API_ID`
+- `TELEGRAM_API_HASH`
+
+They are created at `https://my.telegram.org` under API development tools.
+Do not commit these values to Git.
+
+## Server Environment
+
+For iDiva Bot, set:
+
+```bash
+TELEGRAM_API_BASE_URL=http://127.0.0.1:8081
+TELEGRAM_UPLOAD_LIMIT_MB=1900
+```
+
+Keep the existing proxy for media platforms:
+
+```bash
+OUTBOUND_PROXY_URL=http://127.0.0.1:10810
+```
+
+When `TELEGRAM_API_BASE_URL` is set, the bot talks to the local Bot API directly and does not proxy Telegram API requests through Xray.
+
+## Docker Run Example
+
+Use a Telegram Bot API Docker image that supports arm64 on Raspberry Pi.
+
+```bash
+docker run -d \
+  --name idiva-telegram-bot-api \
+  --restart unless-stopped \
+  -e TELEGRAM_API_ID="$TELEGRAM_API_ID" \
+  -e TELEGRAM_API_HASH="$TELEGRAM_API_HASH" \
+  -p 127.0.0.1:8081:8081 \
+  -v /srv/apps/media-downloader-bot/telegram-bot-api-data:/data \
+  ragnarok22/telegram-bot-api-docker
+```
+
+Then check:
+
+```bash
+curl http://127.0.0.1:8081/bot$TELEGRAM_BOT_TOKEN/getMe
+```
+
+## Fallback
+
+If local Bot API is not configured or a file is still too large, the bot can still provide a direct download link from the server.

@@ -10,6 +10,7 @@ load_dotenv()
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
+    telegram_api_base_url: str | None = None
     download_dir: str = "downloads"
     max_file_mb: int = 1900
     telegram_upload_limit_mb: int = 49
@@ -32,15 +33,18 @@ def get_settings() -> Settings:
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
+    telegram_api_base_url = os.getenv("TELEGRAM_API_BASE_URL", "").strip() or None
+    upload_limit = os.getenv("TELEGRAM_UPLOAD_LIMIT_MB", "").strip()
     no_plugins = os.getenv("YTDLP_NO_PLUGINS", "1").strip().lower() in {"1", "true", "yes", "y"}
     if no_plugins:
         os.environ["YTDLP_NO_PLUGINS"] = "1"
 
     return Settings(
         telegram_bot_token=token,
+        telegram_api_base_url=telegram_api_base_url,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=int(os.getenv("MAX_FILE_MB", "1900")),
-        telegram_upload_limit_mb=int(os.getenv("TELEGRAM_UPLOAD_LIMIT_MB", "49")),
+        telegram_upload_limit_mb=int(upload_limit or ("1900" if telegram_api_base_url else "49")),
         max_playlist_items=int(os.getenv("MAX_PLAYLIST_ITEMS", "10")),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,

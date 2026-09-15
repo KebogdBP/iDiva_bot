@@ -23,7 +23,11 @@ from .telegram_session import IPv4AiohttpSession
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
-bot = Bot(settings.telegram_bot_token, session=IPv4AiohttpSession(proxy=settings.outbound_proxy_url))
+telegram_proxy_url = None if settings.telegram_api_base_url else settings.outbound_proxy_url
+bot = Bot(
+    settings.telegram_bot_token,
+    session=IPv4AiohttpSession(proxy=telegram_proxy_url, api_base_url=settings.telegram_api_base_url),
+)
 dp = Dispatcher()
 downloader = Downloader(
     settings.download_dir,
