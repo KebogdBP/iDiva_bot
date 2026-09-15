@@ -22,6 +22,7 @@ rsync -az --delete \
   --exclude ".venv.*" \
   --exclude "__pycache__" \
   --exclude ".pytest_cache" \
+  --exclude "deploy/xray" \
   --exclude "downloads" \
   --exclude "*.pyc" \
   ./ "${REMOTE}:${REMOTE_DIR}/"
