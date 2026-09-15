@@ -37,6 +37,33 @@ def test_file_share_store_copies_file_and_expires(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_file_share_store_restores_file_from_disk(tmp_path: Path) -> None:
+    async def run() -> None:
+        source = tmp_path / "source.mp4"
+        source.write_bytes(b"video")
+        storage_dir = tmp_path / "shared"
+        first_store = FileShareStore(ttl_seconds=3600, storage_dir=storage_dir)
+
+        token = await first_store.register(source, "Video")
+        restored_store = FileShareStore(ttl_seconds=3600, storage_dir=storage_dir)
+        shared = await restored_store.get(token)
+
+        assert shared is not None
+        assert shared.title == "Video"
+        assert shared.path.read_bytes() == b"video"
+
+    asyncio.run(run())
+
+
+def test_file_share_store_rejects_invalid_token(tmp_path: Path) -> None:
+    async def run() -> None:
+        store = FileShareStore(ttl_seconds=3600, storage_dir=tmp_path / "shared")
+
+        assert await store.get("../bad") is None
+
+    asyncio.run(run())
+
+
 def test_file_share_store_removes_expired_files(tmp_path: Path) -> None:
     async def run() -> None:
         source = tmp_path / "source.mp4"
