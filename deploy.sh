@@ -17,9 +17,15 @@ if [ ! -f .env ]; then
 fi
 
 ssh "${REMOTE}" "sudo install -d -o \$(whoami) -g \$(id -gn) -m 0755 '${REMOTE_DIR}'"
+if ! ssh "${REMOTE}" "test -f '${REMOTE_DIR}/.env'"; then
+  rsync -az .env "${REMOTE}:${REMOTE_DIR}/.env"
+  ssh "${REMOTE}" "chmod 600 '${REMOTE_DIR}/.env'"
+fi
+
 rsync -az --delete \
   --exclude ".venv" \
   --exclude ".venv.*" \
+  --exclude ".env" \
   --exclude "__pycache__" \
   --exclude ".pytest_cache" \
   --exclude "deploy" \
