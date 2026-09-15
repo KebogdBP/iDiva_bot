@@ -52,5 +52,6 @@ WantedBy=multi-user.target
 SERVICE
 sudo mv /tmp/${SERVICE_NAME}.service /etc/systemd/system/${SERVICE_NAME}.service && \
 sudo systemctl daemon-reload && \
-sudo systemctl enable --now '${SERVICE_NAME}' && \
+sudo systemctl enable '${SERVICE_NAME}' && \
+sudo systemctl restart '${SERVICE_NAME}' && \
 sudo systemctl status '${SERVICE_NAME}' --no-pager -l"
