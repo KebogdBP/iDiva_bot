@@ -3,7 +3,16 @@ from pathlib import Path
 import pytest
 
 from app.audio_parser import find_direct_audio_links
-from app.downloader import Downloader, clean_single_video_url, extract_first_url, format_time, safe_name
+from app.downloader import (
+    DownloadCancelled,
+    Downloader,
+    clean_single_video_url,
+    extract_first_url,
+    format_bytes_per_second,
+    format_time,
+    make_progress_hook,
+    safe_name,
+)
 
 
 def test_extract_first_url() -> None:
@@ -19,6 +28,34 @@ def test_clean_single_video_url_removes_playlist_parameters() -> None:
 def test_format_time() -> None:
     assert format_time(65) == "01:05"
     assert format_time(3661) == "01:01:01"
+
+
+def test_format_bytes_per_second() -> None:
+    assert format_bytes_per_second(None) is None
+    assert format_bytes_per_second(500) == "500 B/s"
+    assert format_bytes_per_second(2048) == "2.0 KB/s"
+    assert format_bytes_per_second(2 * 1024 * 1024) == "2.0 MB/s"
+
+
+def test_progress_hook_reports_download_and_finished() -> None:
+    snapshots = []
+    hook = make_progress_hook(snapshots.append)
+
+    hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100, "speed": 1024, "eta": 5})
+    hook({"status": "finished"})
+
+    assert snapshots[0].stage == "Скачивание"
+    assert snapshots[0].percent == 50
+    assert snapshots[0].speed == "1.0 KB/s"
+    assert snapshots[0].eta == "00:05"
+    assert snapshots[1].stage == "Обработка"
+
+
+def test_progress_hook_cancels_before_update() -> None:
+    hook = make_progress_hook(on_progress=lambda progress: None, should_cancel=lambda: True)
+
+    with pytest.raises(DownloadCancelled):
+        hook({"status": "downloading"})
 
 
 def test_safe_name() -> None:

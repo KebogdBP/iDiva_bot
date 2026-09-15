@@ -1,0 +1,99 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from threading import Lock
+
+
+class JobKind(StrEnum):
+    VIDEO = "video"
+    AUDIO = "audio"
+    DIRECT_AUDIO = "direct_audio"
+
+
+class JobStatus(StrEnum):
+    RUNNING = "running"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True)
+class ProgressSnapshot:
+    stage: str
+    percent: float | None = None
+    speed: str | None = None
+    eta: str | None = None
+
+
+@dataclass
+class UserJob:
+    user_id: int
+    kind: JobKind
+    label: str
+    status: JobStatus
+    created_at: datetime
+    progress: ProgressSnapshot
+
+
+class JobStore:
+    def __init__(self) -> None:
+        self._jobs: dict[int, UserJob] = {}
+        self._lock = Lock()
+
+    def start(self, user_id: int, kind: JobKind, label: str) -> UserJob:
+        with self._lock:
+            existing = self._jobs.get(user_id)
+            if existing and existing.status == JobStatus.RUNNING:
+                raise RuntimeError("У тебя уже есть активная загрузка. Дождись завершения или отправь /cancel.")
+            job = UserJob(
+                user_id=user_id,
+                kind=kind,
+                label=label,
+                status=JobStatus.RUNNING,
+                created_at=datetime.now(UTC),
+                progress=ProgressSnapshot(stage="В очереди"),
+            )
+            self._jobs[user_id] = job
+            return job
+
+    def get(self, user_id: int) -> UserJob | None:
+        with self._lock:
+            return self._jobs.get(user_id)
+
+    def cancel(self, user_id: int) -> bool:
+        with self._lock:
+            job = self._jobs.get(user_id)
+            if not job:
+                return False
+            job.status = JobStatus.CANCELLED
+            job.progress = ProgressSnapshot(stage="Отмена")
+            return True
+
+    def is_cancelled(self, user_id: int) -> bool:
+        with self._lock:
+            job = self._jobs.get(user_id)
+            return bool(job and job.status == JobStatus.CANCELLED)
+
+    def update_progress(self, user_id: int, progress: ProgressSnapshot) -> None:
+        with self._lock:
+            job = self._jobs.get(user_id)
+            if job and job.status == JobStatus.RUNNING:
+                job.progress = progress
+
+    def finish(self, user_id: int) -> None:
+        with self._lock:
+            self._jobs.pop(user_id, None)
+
+    def describe(self, user_id: int) -> str:
+        job = self.get(user_id)
+        if not job:
+            return "Активных загрузок нет."
+        age_seconds = int((datetime.now(UTC) - job.created_at).total_seconds())
+        minutes, seconds = divmod(max(age_seconds, 0), 60)
+        parts = [f"Активная задача: {job.label}", f"стадия: {job.progress.stage}"]
+        if job.progress.percent is not None:
+            parts.append(f"{job.progress.percent:.1f}%")
+        if job.progress.speed:
+            parts.append(f"скорость: {job.progress.speed}")
+        if job.progress.eta:
+            parts.append(f"осталось: {job.progress.eta}")
+        parts.append(f"в работе: {minutes:02d}:{seconds:02d}")
+        return ". ".join(parts) + "."

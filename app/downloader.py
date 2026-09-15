@@ -10,12 +10,17 @@ import yt_dlp
 import requests
 
 from .audio_parser import DirectAudioFile, find_direct_audio_links
+from .jobs import ProgressSnapshot
 
 
 URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
 TRAILING_URL_PUNCTUATION = ".,!?;:"
 VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128"}
+
+
+class DownloadCancelled(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,43 @@ def format_time(seconds: int | None) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def format_bytes_per_second(speed: float | None) -> str | None:
+    if not speed:
+        return None
+    if speed >= 1024 * 1024:
+        return f"{speed / 1024 / 1024:.1f} MB/s"
+    if speed >= 1024:
+        return f"{speed / 1024:.1f} KB/s"
+    return f"{speed:.0f} B/s"
+
+
+def make_progress_hook(
+    on_progress=None,
+    should_cancel=None,
+):
+    def hook(data: dict) -> None:
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        if not on_progress:
+            return
+        status = data.get("status")
+        if status == "downloading":
+            total = data.get("total_bytes") or data.get("total_bytes_estimate")
+            downloaded = data.get("downloaded_bytes") or 0
+            percent = (downloaded / total * 100) if total else None
+            eta = data.get("eta")
+            on_progress(ProgressSnapshot(
+                stage="Скачивание",
+                percent=percent,
+                speed=format_bytes_per_second(data.get("speed")),
+                eta=format_time(eta) if eta is not None else None,
+            ))
+        elif status == "finished":
+            on_progress(ProgressSnapshot(stage="Обработка"))
+
+    return hook
+
+
 def _base_opts() -> dict:
     opts: dict = {
         "retries": 5,
@@ -85,17 +127,17 @@ class Downloader:
     async def analyze(self, url: str) -> MediaInfo:
         return await asyncio.to_thread(self._analyze_sync, url)
 
-    async def download_video(self, url: str, quality: str) -> DownloadResult:
-        return await asyncio.to_thread(self._download_video_sync, url, quality)
+    async def download_video(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._download_video_sync, url, quality, on_progress, should_cancel)
 
-    async def download_audio(self, url: str, quality: str) -> DownloadResult:
-        return await asyncio.to_thread(self._download_audio_sync, url, quality)
+    async def download_audio(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
 
     async def find_direct_audio(self, url: str) -> tuple[list[DirectAudioFile], str]:
         return await asyncio.to_thread(find_direct_audio_links, url)
 
-    async def download_direct_audio(self, file: DirectAudioFile) -> DownloadResult:
-        return await asyncio.to_thread(self._download_direct_audio_sync, file)
+    async def download_direct_audio(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._download_direct_audio_sync, file, on_progress, should_cancel)
 
     def assert_sendable(self, path: Path) -> None:
         size_mb = path.stat().st_size / 1024 / 1024
@@ -128,7 +170,7 @@ class Downloader:
         duration = info.get("duration")
         return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist)
 
-    def _download_video_sync(self, url: str, quality: str) -> DownloadResult:
+    def _download_video_sync(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         if quality not in VALID_VIDEO_QUALITIES:
             raise ValueError(f"Unsupported video quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
@@ -146,6 +188,7 @@ class Downloader:
                 "format": fmt,
                 "merge_output_format": "mp4",
                 "noplaylist": True,
+                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
@@ -161,7 +204,7 @@ class Downloader:
             self.cleanup_workdir(workdir)
             raise
 
-    def _download_audio_sync(self, url: str, quality: str) -> DownloadResult:
+    def _download_audio_sync(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         if quality not in VALID_AUDIO_QUALITIES:
             raise ValueError(f"Unsupported audio quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
@@ -174,6 +217,7 @@ class Downloader:
                     "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
                     "format": "bestaudio/best",
                     "noplaylist": True,
+                    "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
                 }
             else:
                 opts = {
@@ -181,6 +225,7 @@ class Downloader:
                     "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
                     "format": "bestaudio/best",
                     "noplaylist": True,
+                    "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
                     "postprocessors": [{
                         "key": "FFmpegExtractAudio",
                         "preferredcodec": "mp3",
@@ -199,7 +244,7 @@ class Downloader:
             self.cleanup_workdir(workdir)
             raise
 
-    def _download_direct_audio_sync(self, file: DirectAudioFile) -> DownloadResult:
+    def _download_direct_audio_sync(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
@@ -215,13 +260,22 @@ class Downloader:
             if content_length and content_length > self.max_file_mb * 1024 * 1024:
                 raise RuntimeError(f"Файл слишком большой: {content_length / 1024 / 1024:.1f} MB")
             downloaded = 0
+            if on_progress:
+                on_progress(ProgressSnapshot(stage="Скачивание", percent=0))
             with path.open("wb") as handle:
                 for chunk in response.iter_content(chunk_size=1024 * 128):
+                    if should_cancel and should_cancel():
+                        raise DownloadCancelled("Загрузка отменена")
                     if chunk:
                         downloaded += len(chunk)
                         if downloaded > self.max_file_mb * 1024 * 1024:
                             raise RuntimeError("Файл превысил допустимый размер во время скачивания")
                         handle.write(chunk)
+                        if on_progress and content_length:
+                            on_progress(ProgressSnapshot(
+                                stage="Скачивание",
+                                percent=downloaded / content_length * 100,
+                            ))
             if path.stat().st_size < 10 * 1024:
                 raise RuntimeError("Файл слишком маленький или пустой")
             self.assert_sendable(path)
