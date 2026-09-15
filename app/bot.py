@@ -1,6 +1,8 @@
 import logging
+import socket
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -10,7 +12,7 @@ from .downloader import Downloader, extract_first_url, format_time
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
-bot = Bot(settings.telegram_bot_token)
+bot = Bot(settings.telegram_bot_token, session=AiohttpSession(family=socket.AF_INET))
 dp = Dispatcher()
 downloader = Downloader(settings.download_dir, settings.max_file_mb)
 pending_urls: dict[int, str] = {}
