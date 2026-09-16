@@ -76,74 +76,74 @@ async def finish_download_message(message: Message, user_id: int, text: str) -> 
 def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
     buttons = [
         [
-            InlineKeyboardButton(text="Видео", callback_data="mode:video"),
-            InlineKeyboardButton(text="Аудио", callback_data="mode:audio"),
+            InlineKeyboardButton(text="🎬 Видео", callback_data="mode:video"),
+            InlineKeyboardButton(text="🎧 Аудио", callback_data="mode:audio"),
         ],
-        [InlineKeyboardButton(text="Найти MP3 на странице", callback_data="mode:direct_audio")],
+        [InlineKeyboardButton(text="🔎 Найти MP3 на странице", callback_data="mode:direct_audio")],
     ]
     if is_playlist:
         buttons.extend([
             [
-                InlineKeyboardButton(text="Первые 3 MP3", callback_data="playlist_audio:3:192"),
-                InlineKeyboardButton(text="Первые 5 MP3", callback_data="playlist_audio:5:192"),
+                InlineKeyboardButton(text="🎵 Первые 3 MP3", callback_data="playlist_audio:3:192"),
+                InlineKeyboardButton(text="🎵 Первые 5 MP3", callback_data="playlist_audio:5:192"),
             ],
-            [InlineKeyboardButton(text="Первые 10 MP3", callback_data="playlist_audio:10:192")],
+            [InlineKeyboardButton(text="🎵 Первые 10 MP3", callback_data="playlist_audio:10:192")],
             [
-                InlineKeyboardButton(text="Первые 3 видео 720p", callback_data="playlist_video:3:720"),
-                InlineKeyboardButton(text="Первые 5 видео 480p", callback_data="playlist_video:5:480"),
+                InlineKeyboardButton(text="🎬 Первые 3 видео 720p", callback_data="playlist_video:3:720"),
+                InlineKeyboardButton(text="🎬 Первые 5 видео 480p", callback_data="playlist_video:5:480"),
             ],
         ])
-    buttons.append([InlineKeyboardButton(text="Отмена", callback_data="cancel")])
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="Лучшее", callback_data="video_quality:best"),
-            InlineKeyboardButton(text="1080p", callback_data="video_quality:1080"),
+            InlineKeyboardButton(text="⭐ Лучшее", callback_data="video_quality:best"),
+            InlineKeyboardButton(text="📺 1080p", callback_data="video_quality:1080"),
         ],
         [
-            InlineKeyboardButton(text="720p", callback_data="video_quality:720"),
-            InlineKeyboardButton(text="480p", callback_data="video_quality:480"),
+            InlineKeyboardButton(text="📺 720p", callback_data="video_quality:720"),
+            InlineKeyboardButton(text="📱 480p", callback_data="video_quality:480"),
         ],
-        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
 
 def audio_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="Оригинал", callback_data="audio:original"),
-            InlineKeyboardButton(text="MP3 320", callback_data="audio:320"),
+            InlineKeyboardButton(text="💿 Оригинал", callback_data="audio:original"),
+            InlineKeyboardButton(text="🎵 MP3 320", callback_data="audio:320"),
         ],
         [
-            InlineKeyboardButton(text="MP3 192", callback_data="audio:192"),
-            InlineKeyboardButton(text="MP3 128", callback_data="audio:128"),
+            InlineKeyboardButton(text="🎵 MP3 192", callback_data="audio:192"),
+            InlineKeyboardButton(text="🎵 MP3 128", callback_data="audio:128"),
         ],
-        [InlineKeyboardButton(text="Сжать MP3", callback_data="mode:audio_compress")],
-        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+        [InlineKeyboardButton(text="🗜️ Сжать MP3", callback_data="mode:audio_compress")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
 
 def audio_compress_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="128 kbps", callback_data="audio_compress:128"),
-            InlineKeyboardButton(text="96 kbps", callback_data="audio_compress:96"),
+            InlineKeyboardButton(text="🗜️ 128 kbps", callback_data="audio_compress:128"),
+            InlineKeyboardButton(text="🗜️ 96 kbps", callback_data="audio_compress:96"),
         ],
-        [InlineKeyboardButton(text="64 kbps", callback_data="audio_compress:64")],
-        [InlineKeyboardButton(text="Назад", callback_data="mode:audio")],
-        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+        [InlineKeyboardButton(text="🗜️ 64 kbps", callback_data="audio_compress:64")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:audio")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
 
 def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Скачать полностью", callback_data=f"video_full:{quality}")],
-        [InlineKeyboardButton(text="Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
-        [InlineKeyboardButton(text="Обрезать в GIF", callback_data=f"video_gif:{quality}")],
-        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"video_full:{quality}")],
+        [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
+        [InlineKeyboardButton(text="🎞️ Обрезать в GIF", callback_data=f"video_gif:{quality}")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
 
@@ -301,10 +301,10 @@ async def choose_direct_audio(callback: CallbackQuery) -> None:
             return
         pending_direct_audio[callback.from_user.id] = files
         buttons = [
-            [InlineKeyboardButton(text=f"{i + 1}. {item.title[:40]}", callback_data=f"direct:{i}")]
+            [InlineKeyboardButton(text=f"🎵 {i + 1}. {item.title[:40]}", callback_data=f"direct:{i}")]
             for i, item in enumerate(files[:10])
         ]
-        buttons.append([InlineKeyboardButton(text="Отмена", callback_data="cancel")])
+        buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
         await callback.message.answer(
             f"Нашел аудиофайлы: {len(files)}\nСтраница: {title}\nВыбери файл:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),

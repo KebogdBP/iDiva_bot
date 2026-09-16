@@ -7,7 +7,7 @@ from .file_share import FileShareStore, build_download_url, file_size_mb, format
 
 def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Скачать файл", url=url)],
+        [InlineKeyboardButton(text="⬇️ Скачать файл", url=url)],
     ])
 
 
