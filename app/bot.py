@@ -3,18 +3,16 @@ import logging
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .config import get_settings
+from .delivery import DeliveryService, answer_done_if_delivered
 from .downloader import DownloadCancelled, Downloader, TrimRequest, extract_first_url, format_time, parse_time_input
 from .file_share import (
     FileShareStore,
-    build_download_url,
     cleanup_expired_loop,
-    file_size_mb,
-    format_file_size,
     start_file_share_server,
 )
 from .jobs import JobKind, JobStatus, JobStore
@@ -39,6 +37,7 @@ downloader = Downloader(
 )
 jobs = JobStore()
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
+delivery = DeliveryService(settings, shared_files)
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
@@ -64,63 +63,6 @@ async def update_status_message(message: Message, user_id: int) -> None:
 async def finish_download_message(message: Message, user_id: int, text: str) -> None:
     with suppress(TelegramBadRequest):
         await message.edit_text(text)
-
-
-def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Скачать файл", url=url)],
-    ])
-
-
-async def share_direct_download(message: Message, result, reason: str) -> bool:
-    if not settings.public_base_url:
-        await message.answer(
-            f"{reason}\n\nПрямая ссылка не настроена на сервере. Нужно задать PUBLIC_BASE_URL."
-        )
-        return False
-
-    token = await shared_files.register(result.path, result.title)
-    url = build_download_url(settings.public_base_url, token, result.path.name)
-    await message.answer(
-        f"{reason}\n\nФайл: {result.title}\nРазмер: {format_file_size(result.path)}\n"
-        f"Ссылка будет доступна {settings.file_share_ttl_hours} ч.",
-        reply_markup=direct_download_keyboard(url),
-    )
-    return True
-
-
-async def send_or_share_result(message: Message, result) -> bool:
-    if file_size_mb(result.path) > settings.telegram_upload_limit_mb:
-        return await share_direct_download(
-            message,
-            result,
-            f"Файл больше лимита отправки в Telegram ({settings.telegram_upload_limit_mb} MB), поэтому даю прямую ссылку.",
-        )
-
-    try:
-        if result.kind == "video":
-            await message.answer_video(FSInputFile(result.path), caption=result.title)
-        elif result.kind == "gif":
-            await message.answer_animation(FSInputFile(result.path), caption=result.title)
-        elif result.kind == "audio":
-            await message.answer_audio(FSInputFile(result.path), caption=result.title)
-        else:
-            await message.answer_document(FSInputFile(result.path), caption=result.title)
-        return True
-    except (TelegramBadRequest, TelegramNetworkError) as exc:
-        text = str(exc)
-        if "Request Entity Too Large" not in text and "too large" not in text.lower():
-            raise
-        return await share_direct_download(
-            message,
-            result,
-            "Telegram отказался принять файл из-за размера, поэтому даю прямую ссылку.",
-        )
-
-
-async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
-    if delivered:
-        await message.answer("Готово.")
 
 
 def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
@@ -382,7 +324,7 @@ async def run_video_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Отправляю файл...")
-        await answer_done_if_delivered(message, await send_or_share_result(message, result))
+        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -422,7 +364,7 @@ async def run_gif_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Отправляю GIF...")
-        await answer_done_if_delivered(message, await send_or_share_result(message, result))
+        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -464,7 +406,7 @@ async def download_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await answer_done_if_delivered(callback.message, await send_or_share_result(callback.message, result))
+        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
@@ -507,7 +449,7 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await answer_done_if_delivered(callback.message, await send_or_share_result(callback.message, result))
+        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
@@ -589,7 +531,7 @@ async def run_playlist_download(
         await finish_download_message(status_message, user_id, f"Отправляю файлов: {len(results)}...")
         delivered_count = 0
         for result in results:
-            if await send_or_share_result(message, result):
+            if await delivery.send_or_share_result(message, result):
                 delivered_count += 1
         await answer_done_if_delivered(message, delivered_count > 0)
     except DownloadCancelled:

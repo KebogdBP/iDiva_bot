@@ -1,0 +1,67 @@
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from .config import Settings
+from .file_share import FileShareStore, build_download_url, file_size_mb, format_file_size
+
+
+def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скачать файл", url=url)],
+    ])
+
+
+class DeliveryService:
+    def __init__(self, settings: Settings, shared_files: FileShareStore) -> None:
+        self.settings = settings
+        self.shared_files = shared_files
+
+    async def share_direct_download(self, message: Message, result, reason: str) -> bool:
+        if not self.settings.public_base_url:
+            await message.answer(
+                f"{reason}\n\nПрямая ссылка не настроена на сервере. Нужно задать PUBLIC_BASE_URL."
+            )
+            return False
+
+        token = await self.shared_files.register(result.path, result.title)
+        url = build_download_url(self.settings.public_base_url, token, result.path.name)
+        await message.answer(
+            f"{reason}\n\nФайл: {result.title}\nРазмер: {format_file_size(result.path)}\n"
+            f"Ссылка будет доступна {self.settings.file_share_ttl_hours} ч.",
+            reply_markup=direct_download_keyboard(url),
+        )
+        return True
+
+    async def send_or_share_result(self, message: Message, result) -> bool:
+        if file_size_mb(result.path) > self.settings.telegram_upload_limit_mb:
+            return await self.share_direct_download(
+                message,
+                result,
+                f"Файл больше лимита отправки в Telegram ({self.settings.telegram_upload_limit_mb} MB), "
+                "поэтому даю прямую ссылку.",
+            )
+
+        try:
+            if result.kind == "video":
+                await message.answer_video(FSInputFile(result.path), caption=result.title)
+            elif result.kind == "gif":
+                await message.answer_animation(FSInputFile(result.path), caption=result.title)
+            elif result.kind == "audio":
+                await message.answer_audio(FSInputFile(result.path), caption=result.title)
+            else:
+                await message.answer_document(FSInputFile(result.path), caption=result.title)
+            return True
+        except (TelegramBadRequest, TelegramNetworkError) as exc:
+            text = str(exc)
+            if "Request Entity Too Large" not in text and "too large" not in text.lower():
+                raise
+            return await self.share_direct_download(
+                message,
+                result,
+                "Telegram отказался принять файл из-за размера, поэтому даю прямую ссылку.",
+            )
+
+
+async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
+    if delivered:
+        await message.answer("Готово.")
