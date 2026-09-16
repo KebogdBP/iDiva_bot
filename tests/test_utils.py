@@ -246,11 +246,13 @@ def test_video_download_uses_quality_limited_format(
             return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    monkeypatch.setattr(Downloader, "_ensure_telegram_video_compatible", lambda self, path, *args: path)
     downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2, proxy_url="http://127.0.0.1:10810")
 
     result = downloader._download_video_sync("https://youtube.com/watch?v=abc&list=playlist", "720")
 
     assert "[height<=720]" in captured_opts["format"]
+    assert "[vcodec^=avc1]" in captured_opts["format"]
     assert captured_opts["noplaylist"] is True
     assert captured_opts["proxy"] == "http://127.0.0.1:10810"
     assert result.path.exists()
@@ -282,6 +284,80 @@ def test_video_download_cleans_workdir_on_ytdlp_failure(
         downloader._download_video_sync("https://example.com/video", "best")
 
     assert list(downloader.download_dir.iterdir()) == []
+
+
+def test_telegram_video_compatibility_accepts_h264_aac_mp4(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "video.mp4"
+    source.write_bytes(b"video")
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+        stdout = """
+        {
+          "streams": [
+            {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"},
+            {"codec_type": "audio", "codec_name": "aac"}
+          ]
+        }
+        """
+
+    monkeypatch.setattr("app.downloader.subprocess.run", lambda *args, **kwargs: FakeCompleted())
+
+    assert downloader._is_telegram_video_compatible(source) is True
+
+
+def test_ensure_telegram_video_compatible_reencodes_unsupported_video(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "video.mp4"
+    source.write_bytes(b"video")
+    captured_cmds = []
+
+    class ProbeCompleted:
+        returncode = 0
+        stderr = ""
+        stdout = """
+        {
+          "streams": [
+            {"codec_type": "video", "codec_name": "vp9", "pix_fmt": "yuv420p"},
+            {"codec_type": "audio", "codec_name": "opus"}
+          ]
+        }
+        """
+
+    class FfmpegCompleted:
+        returncode = 0
+        stderr = ""
+        stdout = ""
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        if cmd[0] == "ffprobe":
+            return ProbeCompleted()
+        Path(cmd[-1]).write_bytes(b"converted")
+        return FfmpegCompleted()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    output = downloader._ensure_telegram_video_compatible(source)
+
+    assert output.name == "video_telegram.mp4"
+    assert output.read_bytes() == b"converted"
+    assert not source.exists()
+    ffmpeg_cmd = captured_cmds[-1]
+    assert "-c:v" in ffmpeg_cmd
+    assert ffmpeg_cmd[ffmpeg_cmd.index("-c:v") + 1] == "libx264"
+    assert "-pix_fmt" in ffmpeg_cmd
+    assert ffmpeg_cmd[ffmpeg_cmd.index("-pix_fmt") + 1] == "yuv420p"
+    assert "-movflags" in ffmpeg_cmd
+    assert ffmpeg_cmd[ffmpeg_cmd.index("-movflags") + 1] == "+faststart"
 
 
 def test_audio_download_supports_compressed_mp3_quality(

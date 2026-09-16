@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import shutil
 import subprocess
@@ -274,10 +275,11 @@ class Downloader:
         height = quality if quality != "best" else None
         if height:
             return (
+                f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
                 f"best[ext=mp4][height<={height}]/best[height<={height}]"
             )
-        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        return "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
 
     def _video_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         return {
@@ -347,6 +349,8 @@ class Downloader:
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
                 filename = self._trim_video_file(filename, trim, should_cancel)
+            else:
+                filename = self._ensure_telegram_video_compatible(filename, should_cancel, on_progress)
             self.assert_sendable(filename)
             return DownloadResult(filename, info.get("title", "video"), "video")
         except Exception:
@@ -406,6 +410,7 @@ class Downloader:
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "23",
+            "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-b:a", "128k",
             "-movflags", "+faststart",
@@ -416,6 +421,78 @@ class Downloader:
         if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
             details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
             raise RuntimeError(f"Не удалось обрезать видео: {details}")
+        input_path.unlink(missing_ok=True)
+        return output_path
+
+    def _video_streams(self, input_path: Path) -> list[dict]:
+        cmd = [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_streams",
+            "-of",
+            "json",
+            str(input_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0:
+            details = (result.stderr or "unknown ffprobe error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось проверить видео: {details}")
+        return json.loads(result.stdout or "{}").get("streams", [])
+
+    def _is_telegram_video_compatible(self, input_path: Path) -> bool:
+        if input_path.suffix.lower() != ".mp4":
+            return False
+        streams = self._video_streams(input_path)
+        video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+        if not video:
+            return False
+        audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+        video_ok = video.get("codec_name") == "h264" and video.get("pix_fmt") in {"yuv420p", "yuvj420p"}
+        audio_ok = audio is None or audio.get("codec_name") == "aac"
+        return video_ok and audio_ok
+
+    def _ensure_telegram_video_compatible(self, input_path: Path, should_cancel=None, on_progress=None) -> Path:
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        if self._is_telegram_video_compatible(input_path):
+            return input_path
+        if on_progress:
+            on_progress(ProgressSnapshot(stage="Подготовка видео для Telegram"))
+
+        output_path = input_path.with_name(f"{input_path.stem}_telegram.mp4")
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(output_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось подготовить видео для Telegram: {details}")
         input_path.unlink(missing_ok=True)
         return output_path
 
@@ -574,7 +651,11 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
-            fmt = f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/best[ext=mp4][height<={quality}]/best[height<={quality}]"
+            fmt = (
+                f"bestvideo[ext=mp4][vcodec^=avc1][height<={quality}]+bestaudio[ext=m4a]/"
+                f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/"
+                f"best[ext=mp4][height<={quality}]/best[height<={quality}]"
+            )
             opts = {
                 **_base_opts(self.proxy_url),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
