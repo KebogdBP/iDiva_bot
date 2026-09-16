@@ -121,6 +121,19 @@ def audio_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="MP3 192", callback_data="audio:192"),
             InlineKeyboardButton(text="MP3 128", callback_data="audio:128"),
         ],
+        [InlineKeyboardButton(text="Сжать MP3", callback_data="mode:audio_compress")],
+        [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
+    ])
+
+
+def audio_compress_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="128 kbps", callback_data="audio_compress:128"),
+            InlineKeyboardButton(text="96 kbps", callback_data="audio_compress:96"),
+        ],
+        [InlineKeyboardButton(text="64 kbps", callback_data="audio_compress:64")],
+        [InlineKeyboardButton(text="Назад", callback_data="mode:audio")],
         [InlineKeyboardButton(text="Отмена", callback_data="cancel")],
     ])
 
@@ -196,6 +209,12 @@ async def choose_video(callback: CallbackQuery) -> None:
 @dp.callback_query(F.data == "mode:audio")
 async def choose_audio(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Выбери качество аудио:", reply_markup=audio_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "mode:audio_compress")
+async def choose_audio_compression(callback: CallbackQuery) -> None:
+    await callback.message.edit_text("Выбери степень сжатия MP3:", reply_markup=audio_compress_keyboard())
     await callback.answer()
 
 
@@ -388,21 +407,26 @@ async def run_gif_download(
                 await status_task
 
 
-@dp.callback_query(F.data.startswith("audio:"))
+@dp.callback_query(F.data.startswith("audio:") | F.data.startswith("audio_compress:"))
 async def download_audio(callback: CallbackQuery) -> None:
     url = pending_urls.get(callback.from_user.id)
     if not url:
         await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
         await callback.answer()
         return
-    quality = callback.data.split(":", 1)[1]
-    await callback.message.edit_text("Скачиваю аудио. Это может занять пару минут...")
+    mode, quality = callback.data.split(":", 1)
+    is_compression = mode == "audio_compress"
+    await callback.message.edit_text(
+        "Скачиваю и сжимаю MP3. Это может занять пару минут..."
+        if is_compression else
+        "Скачиваю аудио. Это может занять пару минут..."
+    )
     await callback.answer()
     result = None
     user_id = callback.from_user.id
     status_task = None
     try:
-        jobs.start(user_id, JobKind.AUDIO, f"аудио {quality}")
+        jobs.start(user_id, JobKind.AUDIO, f"{'сжатие MP3' if is_compression else 'аудио'} {quality}")
         status_task = asyncio.create_task(update_status_message(callback.message, user_id))
         result = await downloader.download_audio(
             url,

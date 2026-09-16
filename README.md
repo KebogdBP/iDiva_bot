@@ -9,6 +9,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Offers video or audio modes with inline buttons.
 - Downloads video as MP4.
 - Downloads audio as original format or MP3 320/192/128 kbps.
+- Compresses audio to MP3 128/96/64 kbps.
 - Finds direct MP3/M4A/OGG/WAV links on regular web pages.
 - Shows active job status with `/status`.
 - Lets a user request cancellation with `/cancel`.
@@ -35,6 +36,7 @@ Video:
 
 Audio:
   original / MP3 320 / MP3 192 / MP3 128
+  compress MP3: 128 / 96 / 64 kbps
 
 Playlist:
   first 3 / 5 / 10 audio files
