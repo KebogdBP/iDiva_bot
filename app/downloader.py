@@ -275,11 +275,12 @@ class Downloader:
         height = quality if quality != "best" else None
         if height:
             return (
-                f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
-                f"best[ext=mp4][height<={height}]/best[height<={height}]"
+                f"bestvideo[height<={height}]+bestaudio/"
+                f"best[ext=mp4][height<={height}]/best[height<={height}]/"
+                "best[ext=mp4]/best"
             )
-        return "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
 
     def _video_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         return {
@@ -652,9 +653,10 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             fmt = (
-                f"bestvideo[ext=mp4][vcodec^=avc1][height<={quality}]+bestaudio[ext=m4a]/"
                 f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/"
-                f"best[ext=mp4][height<={quality}]/best[height<={quality}]"
+                f"bestvideo[height<={quality}]+bestaudio/"
+                f"best[ext=mp4][height<={quality}]/best[height<={quality}]/"
+                "best[ext=mp4]/best"
             )
             opts = {
                 **_base_opts(self.proxy_url),

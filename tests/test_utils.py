@@ -252,7 +252,7 @@ def test_video_download_uses_quality_limited_format(
     result = downloader._download_video_sync("https://youtube.com/watch?v=abc&list=playlist", "720")
 
     assert "[height<=720]" in captured_opts["format"]
-    assert "[vcodec^=avc1]" in captured_opts["format"]
+    assert "best[ext=mp4]/best" in captured_opts["format"]
     assert captured_opts["noplaylist"] is True
     assert captured_opts["proxy"] == "http://127.0.0.1:10810"
     assert result.path.exists()
