@@ -2,6 +2,7 @@ import asyncio
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -246,6 +247,25 @@ class Downloader:
                 shutil.rmtree(resolved, ignore_errors=True)
         except Exception:
             pass
+
+    def cleanup_stale_downloads(self, max_age_seconds: int) -> int:
+        cutoff = time.time() - max_age_seconds
+        removed = 0
+        for path in self.download_dir.iterdir():
+            try:
+                resolved = path.resolve()
+                if resolved == self.download_dir or not resolved.is_relative_to(self.download_dir):
+                    continue
+                if path.stat().st_mtime > cutoff:
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+                removed += 1
+            except FileNotFoundError:
+                continue
+        return removed
 
     def _video_format(self, quality: str) -> str:
         if quality not in VALID_VIDEO_QUALITIES:
@@ -579,3 +599,13 @@ class Downloader:
         except Exception:
             self.cleanup_workdir(workdir)
             raise
+
+
+async def cleanup_stale_downloads_loop(
+    downloader: Downloader,
+    max_age_seconds: int,
+    interval_seconds: int,
+) -> None:
+    while True:
+        downloader.cleanup_stale_downloads(max_age_seconds)
+        await asyncio.sleep(interval_seconds)

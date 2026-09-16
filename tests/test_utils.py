@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+import time
 
 import pytest
 
@@ -109,6 +111,30 @@ def test_cleanup_keeps_download_root(tmp_path: Path) -> None:
     downloader.cleanup(file_path)
 
     assert downloader.download_dir.exists()
+
+
+def test_cleanup_stale_downloads_removes_only_old_children(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=1)
+    old_dir = downloader.download_dir / "old"
+    fresh_dir = downloader.download_dir / "fresh"
+    old_dir.mkdir()
+    fresh_dir.mkdir()
+    (old_dir / "file.mp4").write_bytes(b"old")
+    (fresh_dir / "file.mp4").write_bytes(b"fresh")
+    old_time = time.time() - 48 * 3600
+    fresh_time = time.time()
+    for path in (old_dir / "file.mp4", old_dir):
+        path.touch()
+        os.utime(path, (old_time, old_time))
+    for path in (fresh_dir / "file.mp4", fresh_dir):
+        path.touch()
+        os.utime(path, (fresh_time, fresh_time))
+
+    removed = downloader.cleanup_stale_downloads(max_age_seconds=24 * 3600)
+
+    assert removed == 1
+    assert not old_dir.exists()
+    assert fresh_dir.exists()
 
 
 def test_invalid_quality_is_rejected_before_ytdlp(tmp_path: Path) -> None:

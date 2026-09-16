@@ -27,6 +27,19 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.gif_max_seconds == 15
     assert settings.gif_width == 360
     assert settings.gif_fps == 10
+    assert settings.download_cleanup_age_hours == 24
+    assert settings.download_cleanup_interval_seconds == 3600
+
+
+def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("DOWNLOAD_CLEANUP_AGE_HOURS", "48")
+    monkeypatch.setenv("DOWNLOAD_CLEANUP_INTERVAL_SECONDS", "600")
+
+    settings = get_settings()
+
+    assert settings.download_cleanup_age_hours == 48
+    assert settings.download_cleanup_interval_seconds == 600
 
 
 def test_get_settings_raises_upload_limit_for_local_bot_api(monkeypatch) -> None:

@@ -9,7 +9,15 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .config import get_settings
 from .delivery import DeliveryService, answer_done_if_delivered
-from .downloader import DownloadCancelled, Downloader, TrimRequest, extract_first_url, format_time, parse_time_input
+from .downloader import (
+    DownloadCancelled,
+    Downloader,
+    TrimRequest,
+    cleanup_stale_downloads_loop,
+    extract_first_url,
+    format_time,
+    parse_time_input,
+)
 from .file_share import (
     FileShareStore,
     cleanup_expired_loop,
@@ -550,7 +558,12 @@ async def run_playlist_download(
 
 
 async def main() -> None:
-    cleanup_task = asyncio.create_task(cleanup_expired_loop(shared_files))
+    share_cleanup_task = asyncio.create_task(cleanup_expired_loop(shared_files))
+    download_cleanup_task = asyncio.create_task(cleanup_stale_downloads_loop(
+        downloader,
+        max_age_seconds=settings.download_cleanup_age_hours * 3600,
+        interval_seconds=settings.download_cleanup_interval_seconds,
+    ))
     file_server = None
     if settings.public_base_url:
         file_server = await start_file_share_server(settings.file_share_host, settings.file_share_port, shared_files)
@@ -559,8 +572,9 @@ async def main() -> None:
     try:
         await dp.start_polling(bot)
     finally:
-        cleanup_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await cleanup_task
+        for task in (share_cleanup_task, download_cleanup_task):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         if file_server is not None:
             await file_server.cleanup()
