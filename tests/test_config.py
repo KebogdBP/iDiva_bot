@@ -1,4 +1,5 @@
 from app.config import get_settings
+import pytest
 
 
 def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
@@ -36,3 +37,19 @@ def test_get_settings_raises_upload_limit_for_local_bot_api(monkeypatch) -> None
     settings = get_settings()
 
     assert settings.telegram_upload_limit_mb == 1900
+
+
+def test_get_settings_rejects_invalid_integer(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("MAX_FILE_MB", "big")
+
+    with pytest.raises(RuntimeError, match="MAX_FILE_MB must be an integer"):
+        get_settings()
+
+
+def test_get_settings_rejects_non_positive_integer(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("GIF_FPS", "0")
+
+    with pytest.raises(RuntimeError, match="GIF_FPS must be at least 1"):
+        get_settings()

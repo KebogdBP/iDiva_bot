@@ -12,7 +12,7 @@ from aiohttp import web
 
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,}$")
-METADATA_FILE = "metadata.json"
+METADATA_FILE = ".metadata.json"
 
 
 @dataclass(frozen=True)
@@ -34,11 +34,12 @@ class FileShareStore:
         token = token_urlsafe(24)
         token_dir = self.storage_dir / token
         token_dir.mkdir(parents=True, exist_ok=True)
-        shared_path = token_dir / path.name
+        filename = f"download-{path.name}" if path.name == METADATA_FILE else path.name
+        shared_path = token_dir / filename
         shutil.copy2(path, shared_path)
         expires_at = time.time() + self.ttl_seconds
         (token_dir / METADATA_FILE).write_text(
-            json.dumps({"filename": path.name, "title": title, "expires_at": expires_at}),
+            json.dumps({"filename": filename, "title": title, "expires_at": expires_at}),
             encoding="utf-8",
         )
         async with self._lock:

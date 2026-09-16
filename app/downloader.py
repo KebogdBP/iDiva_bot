@@ -247,6 +247,36 @@ class Downloader:
         except Exception:
             pass
 
+    def _video_format(self, quality: str) -> str:
+        if quality not in VALID_VIDEO_QUALITIES:
+            raise ValueError(f"Unsupported video quality: {quality}")
+        height = quality if quality != "best" else None
+        if height:
+            return (
+                f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
+                f"best[ext=mp4][height<={height}]/best[height<={height}]"
+            )
+        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+
+    def _video_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
+        return {
+            **_base_opts(self.proxy_url),
+            "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+            "format": self._video_format(quality),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
+        }
+
+    def _prepared_video_path(self, workdir: Path, ydl, info: dict) -> Path:
+        filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+        if filename.exists():
+            return filename
+        files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not files:
+            raise RuntimeError("Файл не был создан")
+        return files[0]
+
     def _analyze_sync(self, url: str) -> MediaInfo:
         opts = {**_base_opts(self.proxy_url), "extract_flat": "in_playlist", "noplaylist": False}
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -266,33 +296,14 @@ class Downloader:
         on_progress=None,
         should_cancel=None,
     ) -> DownloadResult:
-        if quality not in VALID_VIDEO_QUALITIES:
-            raise ValueError(f"Unsupported video quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             clean_url = clean_single_video_url(url)
-            height = quality if quality != "best" else None
-            if height:
-                fmt = f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/best[ext=mp4][height<={height}]/best[height<={height}]"
-            else:
-                fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-            opts = {
-                **_base_opts(self.proxy_url),
-                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-                "format": fmt,
-                "merge_output_format": "mp4",
-                "noplaylist": True,
-                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
-            }
+            opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
-                filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
-            if not filename.exists():
-                files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-                if not files:
-                    raise RuntimeError("Файл не был создан")
-                filename = files[0]
+                filename = self._prepared_video_path(workdir, ydl, info)
             if trim and (trim.start is not None or trim.end is not None):
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
@@ -311,8 +322,6 @@ class Downloader:
         on_progress=None,
         should_cancel=None,
     ) -> DownloadResult:
-        if quality not in VALID_VIDEO_QUALITIES:
-            raise ValueError(f"Unsupported video quality: {quality}")
         if trim.start is None or trim.end is None:
             raise ValueError("Для GIF нужно указать начальное и конечное время")
         duration = trim.duration()
@@ -325,27 +334,10 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             clean_url = clean_single_video_url(url)
-            height = quality if quality != "best" else None
-            if height:
-                fmt = f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/best[ext=mp4][height<={height}]/best[height<={height}]"
-            else:
-                fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
-            opts = {
-                **_base_opts(self.proxy_url),
-                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-                "format": fmt,
-                "merge_output_format": "mp4",
-                "noplaylist": True,
-                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
-            }
+            opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
-                filename = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
-            if not filename.exists():
-                files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-                if not files:
-                    raise RuntimeError("Файл не был создан")
-                filename = files[0]
+                filename = self._prepared_video_path(workdir, ydl, info)
             if on_progress:
                 on_progress(ProgressSnapshot(stage="Конвертация в GIF"))
             gif_path = self._convert_video_to_gif(filename, trim, should_cancel)

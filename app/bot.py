@@ -106,7 +106,7 @@ async def send_or_share_result(message: Message, result) -> bool:
             await message.answer_audio(FSInputFile(result.path), caption=result.title)
         else:
             await message.answer_document(FSInputFile(result.path), caption=result.title)
-        return False
+        return True
     except (TelegramBadRequest, TelegramNetworkError) as exc:
         text = str(exc)
         if "Request Entity Too Large" not in text and "too large" not in text.lower():
@@ -116,6 +116,11 @@ async def send_or_share_result(message: Message, result) -> bool:
             result,
             "Telegram отказался принять файл из-за размера, поэтому даю прямую ссылку.",
         )
+
+
+async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
+    if delivered:
+        await message.answer("Готово.")
 
 
 def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
@@ -377,8 +382,7 @@ async def run_video_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Отправляю файл...")
-        await send_or_share_result(message, result)
-        await message.answer("Готово.")
+        await answer_done_if_delivered(message, await send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -418,8 +422,7 @@ async def run_gif_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Отправляю GIF...")
-        await send_or_share_result(message, result)
-        await message.answer("Готово.")
+        await answer_done_if_delivered(message, await send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -461,8 +464,7 @@ async def download_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await send_or_share_result(callback.message, result)
-        await callback.message.answer("Готово.")
+        await answer_done_if_delivered(callback.message, await send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
@@ -505,8 +507,7 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Отправляю файл...")
-        await send_or_share_result(callback.message, result)
-        await callback.message.answer("Готово.")
+        await answer_done_if_delivered(callback.message, await send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
@@ -586,9 +587,11 @@ async def run_playlist_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, f"Отправляю файлов: {len(results)}...")
+        delivered_count = 0
         for result in results:
-            await send_or_share_result(message, result)
-        await message.answer("Готово.")
+            if await send_or_share_result(message, result):
+                delivered_count += 1
+        await answer_done_if_delivered(message, delivered_count > 0)
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:

@@ -55,6 +55,22 @@ def test_file_share_store_restores_file_from_disk(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_file_share_store_preserves_file_named_like_metadata(tmp_path: Path) -> None:
+    async def run() -> None:
+        source = tmp_path / ".metadata.json"
+        source.write_bytes(b"real file")
+        store = FileShareStore(ttl_seconds=3600, storage_dir=tmp_path / "shared")
+
+        token = await store.register(source, "Metadata Named File")
+        shared = await store.get(token)
+
+        assert shared is not None
+        assert shared.path.name == "download-.metadata.json"
+        assert shared.path.read_bytes() == b"real file"
+
+    asyncio.run(run())
+
+
 def test_file_share_store_rejects_invalid_token(tmp_path: Path) -> None:
     async def run() -> None:
         store = FileShareStore(ttl_seconds=3600, storage_dir=tmp_path / "shared")

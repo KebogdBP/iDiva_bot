@@ -28,13 +28,25 @@ class Settings:
     gif_fps: int = 12
 
 
+def _int_env(name: str, default: int, minimum: int = 1) -> int:
+    raw_value = os.getenv(name, "").strip()
+    if not raw_value:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise RuntimeError(f"{name} must be at least {minimum}")
+    return value
+
+
 def get_settings() -> Settings:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
     telegram_api_base_url = os.getenv("TELEGRAM_API_BASE_URL", "").strip() or None
-    upload_limit = os.getenv("TELEGRAM_UPLOAD_LIMIT_MB", "").strip()
     no_plugins = os.getenv("YTDLP_NO_PLUGINS", "1").strip().lower() in {"1", "true", "yes", "y"}
     if no_plugins:
         os.environ["YTDLP_NO_PLUGINS"] = "1"
@@ -43,18 +55,18 @@ def get_settings() -> Settings:
         telegram_bot_token=token,
         telegram_api_base_url=telegram_api_base_url,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
-        max_file_mb=int(os.getenv("MAX_FILE_MB", "1900")),
-        telegram_upload_limit_mb=int(upload_limit or ("1900" if telegram_api_base_url else "49")),
-        max_playlist_items=int(os.getenv("MAX_PLAYLIST_ITEMS", "10")),
+        max_file_mb=_int_env("MAX_FILE_MB", 1900),
+        telegram_upload_limit_mb=_int_env("TELEGRAM_UPLOAD_LIMIT_MB", 1900 if telegram_api_base_url else 49),
+        max_playlist_items=_int_env("MAX_PLAYLIST_ITEMS", 10),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
         outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
         public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip() or None,
         file_share_host=os.getenv("FILE_SHARE_HOST", "0.0.0.0"),
-        file_share_port=int(os.getenv("FILE_SHARE_PORT", "8088")),
-        file_share_ttl_hours=int(os.getenv("FILE_SHARE_TTL_HOURS", "24")),
+        file_share_port=_int_env("FILE_SHARE_PORT", 8088),
+        file_share_ttl_hours=_int_env("FILE_SHARE_TTL_HOURS", 24),
         file_share_dir=os.getenv("FILE_SHARE_DIR", "shared_downloads"),
-        gif_max_seconds=int(os.getenv("GIF_MAX_SECONDS", "20")),
-        gif_width=int(os.getenv("GIF_WIDTH", "480")),
-        gif_fps=int(os.getenv("GIF_FPS", "12")),
+        gif_max_seconds=_int_env("GIF_MAX_SECONDS", 20),
+        gif_width=_int_env("GIF_WIDTH", 480),
+        gif_fps=_int_env("GIF_FPS", 12),
     )
