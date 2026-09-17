@@ -3,7 +3,7 @@ import logging
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -73,6 +73,34 @@ def forget_user_state(user_id: int) -> None:
     old_media = pending_uploaded_media.pop(user_id, None)
     if old_media:
         downloader.cleanup(old_media.path)
+
+
+def is_temporary_file_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return (
+        isinstance(exc, TelegramNetworkError)
+        or "temporarily unavailable" in text
+        or "wrong file_id" in text
+        or "serverdisconnectederror" in text
+    )
+
+
+async def download_telegram_file_with_retry(telegram_file, destination) -> None:
+    delays = [1, 2, 4, 8]
+    last_error: Exception | None = None
+    for attempt, delay in enumerate([0, *delays], start=1):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            await bot.download(telegram_file, destination=destination)
+            return
+        except (TelegramBadRequest, TelegramNetworkError) as exc:
+            last_error = exc
+            if not is_temporary_file_error(exc) or attempt > len(delays):
+                raise
+            logging.warning("Telegram file is not ready yet, retrying in %ss: %s", delay or delays[0], exc)
+    if last_error:
+        raise last_error
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -300,7 +328,7 @@ async def handle_document_upload(message: Message) -> None:
     temp_path = documents.work_dir / f"telegram-{message.document.file_unique_id}"
     try:
         filename = message.document.file_name or "document"
-        await bot.download(message.document, destination=temp_path)
+        await download_telegram_file_with_retry(message.document, temp_path)
         info = await documents.import_local_file(temp_path, filename)
         pending_documents[user_id] = info
         await status.edit_text(document_summary(info), reply_markup=document_keyboard(info))
@@ -318,7 +346,7 @@ async def handle_uploaded_media(message: Message, telegram_file, filename: str, 
     suffix = "." + filename.rsplit(".", 1)[1] if "." in filename else (".mp4" if kind == "video" else ".mp3")
     temp_path = downloader.download_dir / f"telegram-media-{telegram_file.file_unique_id}{suffix}"
     try:
-        await bot.download(telegram_file, destination=temp_path)
+        await download_telegram_file_with_retry(telegram_file, temp_path)
         info = await downloader.import_media_file(temp_path, filename, kind)
         pending_uploaded_media[user_id] = info
         keyboard = uploaded_video_keyboard() if kind == "video" else uploaded_audio_keyboard()
