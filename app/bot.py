@@ -28,6 +28,7 @@ from .file_share import (
     start_file_share_server,
 )
 from .jobs import JobKind, JobStatus, JobStore
+from .telegram_files import copy_local_bot_api_file
 from .telegram_session import IPv4AiohttpSession
 
 
@@ -96,9 +97,14 @@ async def download_telegram_file_with_retry(telegram_file, destination) -> None:
             return
         except (TelegramBadRequest, TelegramNetworkError) as exc:
             last_error = exc
-            if not is_temporary_file_error(exc) or attempt > len(delays):
+            if not is_temporary_file_error(exc):
                 raise
+            if attempt > len(delays):
+                break
             logging.warning("Telegram file is not ready yet, retrying in %ss: %s", delay or delays[0], exc)
+    if settings.telegram_api_base_url and copy_local_bot_api_file(settings.telegram_bot_token, telegram_file, destination):
+        logging.info("Telegram file copied from local Bot API storage fallback")
+        return
     if last_error:
         raise last_error
 
