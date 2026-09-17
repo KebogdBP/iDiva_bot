@@ -42,6 +42,7 @@ downloader = Downloader(
     gif_max_seconds=settings.gif_max_seconds,
     gif_width=settings.gif_width,
     gif_fps=settings.gif_fps,
+    telegram_video_compatibility_mb=settings.telegram_upload_limit_mb,
 )
 jobs = JobStore()
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)

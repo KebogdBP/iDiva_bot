@@ -362,6 +362,47 @@ def test_ensure_telegram_video_compatible_reencodes_unsupported_video(
     assert ffmpeg_cmd[ffmpeg_cmd.index("-movflags") + 1] == "+faststart"
 
 
+def test_video_download_skips_telegram_prepare_for_large_direct_link_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            output = Path(captured_opts["outtmpl"].replace("%(title).120s", "Large").replace("%(ext)s", "mp4"))
+            output.write_bytes(b"x" * 2 * 1024 * 1024)
+            return {"title": "Large", "ext": "mp4"}
+
+        def prepare_filename(self, info):
+            return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
+
+    def fail_prepare(self, *args, **kwargs):
+        raise AssertionError("large files should not be prepared for Telegram upload")
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    monkeypatch.setattr(Downloader, "_ensure_telegram_video_compatible", fail_prepare)
+    downloader = Downloader(
+        str(tmp_path / "downloads"),
+        max_file_mb=10,
+        telegram_video_compatibility_mb=1,
+    )
+
+    result = downloader._download_video_sync("https://example.com/video", "best")
+
+    assert result.path.exists()
+    assert result.path.stat().st_size == 2 * 1024 * 1024
+
+
 def test_audio_download_supports_compressed_mp3_quality(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

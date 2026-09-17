@@ -168,6 +168,7 @@ class Downloader:
         gif_max_seconds: int = 20,
         gif_width: int = 480,
         gif_fps: int = 12,
+        telegram_video_compatibility_mb: int | None = None,
     ) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
@@ -175,6 +176,7 @@ class Downloader:
         self.gif_max_seconds = gif_max_seconds
         self.gif_width = gif_width
         self.gif_fps = gif_fps
+        self.telegram_video_compatibility_mb = telegram_video_compatibility_mb
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def analyze(self, url: str) -> MediaInfo:
@@ -275,12 +277,17 @@ class Downloader:
         height = quality if quality != "best" else None
         if height:
             return (
+                f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={height}]+bestaudio/"
                 f"best[ext=mp4][height<={height}]/best[height<={height}]/"
                 "best[ext=mp4]/best"
             )
-        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+        return (
+            "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+            "bestvideo+bestaudio/best[ext=mp4]/best"
+        )
 
     def _video_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         return {
@@ -303,6 +310,11 @@ class Downloader:
 
     def _telegram_video_filter(self) -> str:
         return "scale=trunc(ih*dar/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p"
+
+    def _should_prepare_for_telegram(self, input_path: Path) -> bool:
+        if self.telegram_video_compatibility_mb is None:
+            return True
+        return input_path.stat().st_size <= self.telegram_video_compatibility_mb * 1024 * 1024
 
     def _audio_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         if quality not in VALID_AUDIO_QUALITIES:
@@ -353,7 +365,7 @@ class Downloader:
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
                 filename = self._trim_video_file(filename, trim, should_cancel)
-            else:
+            elif self._should_prepare_for_telegram(filename):
                 filename = self._ensure_telegram_video_compatible(filename, should_cancel, on_progress)
             self.assert_sendable(filename)
             return DownloadResult(filename, info.get("title", "video"), "video")
