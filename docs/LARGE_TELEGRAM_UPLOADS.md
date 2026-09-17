@@ -61,6 +61,24 @@ Then check:
 curl http://127.0.0.1:8081/bot$TELEGRAM_BOT_TOKEN/getMe
 ```
 
+## Local File Path
+
+In local mode, Telegram Bot API can return file paths under its container work directory,
+for example `/var/lib/telegram-bot-api/<bot-token>/documents/file.docx`.
+Because the bot process runs on the host, the host must see the same path.
+
+For the current Raspberry Pi deployment, create a host symlink:
+
+```bash
+sudo mkdir -p /var/lib
+sudo ln -sfn /srv/apps/media-downloader-bot/telegram-bot-api-data /var/lib/telegram-bot-api
+sudo chown -R kebogd:kebogd /srv/apps/media-downloader-bot/telegram-bot-api-data
+sudo chmod -R u+rwX,go-rwx /srv/apps/media-downloader-bot/telegram-bot-api-data
+```
+
+Without this, uploads sent to the bot can fail with `FileNotFoundError` when aiogram tries to read
+the local Telegram Bot API file path.
+
 ## Fallback
 
 If local Bot API is not configured or a file is still too large, the bot can still provide a direct download link from the server.
