@@ -14,6 +14,7 @@ class Settings:
     download_dir: str = "downloads"
     max_file_mb: int = 1900
     telegram_upload_limit_mb: int = 49
+    telegram_video_preview_limit_mb: int = 49
     max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
@@ -59,6 +60,7 @@ def get_settings() -> Settings:
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=_int_env("MAX_FILE_MB", 1900),
         telegram_upload_limit_mb=_int_env("TELEGRAM_UPLOAD_LIMIT_MB", 1900 if telegram_api_base_url else 49),
+        telegram_video_preview_limit_mb=_int_env("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", 49),
         max_playlist_items=_int_env("MAX_PLAYLIST_ITEMS", 10),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,

@@ -12,6 +12,8 @@ class FakeMessage:
     def __init__(self) -> None:
         self.answers: list[str] = []
         self.audio_paths: list[Path] = []
+        self.video_paths: list[Path] = []
+        self.document_paths: list[Path] = []
         self.reply_markups = []
 
     async def answer(self, text: str, **kwargs) -> None:
@@ -20,6 +22,14 @@ class FakeMessage:
 
     async def answer_audio(self, file, caption: str) -> None:
         self.audio_paths.append(Path(file.path))
+        self.answers.append(caption)
+
+    async def answer_video(self, file, caption: str) -> None:
+        self.video_paths.append(Path(file.path))
+        self.answers.append(caption)
+
+    async def answer_document(self, file, caption: str) -> None:
+        self.document_paths.append(Path(file.path))
         self.answers.append(caption)
 
 
@@ -71,5 +81,29 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
         keyboard = message.reply_markups[-1].inline_keyboard
         assert keyboard[0][0].text == "🔗 Бросай новую ссылку"
         assert keyboard[0][0].callback_data == NEXT_ACTION_CALLBACK
+
+    asyncio.run(run())
+
+
+def test_send_or_share_result_sends_large_video_as_document(tmp_path: Path) -> None:
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        service.settings = replace(
+            service.settings,
+            telegram_upload_limit_mb=10,
+            telegram_video_preview_limit_mb=1,
+            public_base_url="http://192.168.1.102:8088",
+        )
+        path = tmp_path / "large.mp4"
+        path.write_bytes(b"x" * 2 * 1024 * 1024)
+        message = FakeMessage()
+        result = SimpleNamespace(path=path, title="Large", kind="video")
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.document_paths == [path]
+        assert message.video_paths == []
+        assert all("Ссылка будет доступна" not in answer for answer in message.answers)
 
     asyncio.run(run())

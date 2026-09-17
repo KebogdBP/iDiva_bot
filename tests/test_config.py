@@ -6,6 +6,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081")
     monkeypatch.setenv("TELEGRAM_UPLOAD_LIMIT_MB", "45")
+    monkeypatch.setenv("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", "40")
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://192.168.1.102:8088")
     monkeypatch.setenv("FILE_SHARE_HOST", "127.0.0.1")
     monkeypatch.setenv("FILE_SHARE_PORT", "9000")
@@ -19,6 +20,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
 
     assert settings.telegram_api_base_url == "http://127.0.0.1:8081"
     assert settings.telegram_upload_limit_mb == 45
+    assert settings.telegram_video_preview_limit_mb == 40
     assert settings.public_base_url == "http://192.168.1.102:8088"
     assert settings.file_share_host == "127.0.0.1"
     assert settings.file_share_port == 9000

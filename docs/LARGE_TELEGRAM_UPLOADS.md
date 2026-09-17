@@ -25,7 +25,12 @@ For iDiva Bot, set:
 ```bash
 TELEGRAM_API_BASE_URL=http://127.0.0.1:8081
 TELEGRAM_UPLOAD_LIMIT_MB=1900
+TELEGRAM_VIDEO_PREVIEW_LIMIT_MB=49
 ```
+
+`TELEGRAM_UPLOAD_LIMIT_MB` is the maximum file size the bot tries to send into Telegram chat.
+`TELEGRAM_VIDEO_PREVIEW_LIMIT_MB` controls when videos are sent as playable Telegram videos.
+Larger videos are sent as document files in the chat to avoid slow server-side video preparation.
 
 Keep the existing proxy for media platforms:
 

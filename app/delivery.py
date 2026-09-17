@@ -42,7 +42,8 @@ class DeliveryService:
         return True
 
     async def send_or_share_result(self, message: Message, result) -> bool:
-        if file_size_mb(result.path) > self.settings.telegram_upload_limit_mb:
+        size_mb = file_size_mb(result.path)
+        if size_mb > self.settings.telegram_upload_limit_mb:
             return await self.share_direct_download(
                 message,
                 result,
@@ -52,7 +53,10 @@ class DeliveryService:
 
         try:
             if result.kind == "video":
-                await message.answer_video(FSInputFile(result.path), caption=result.title)
+                if size_mb > self.settings.telegram_video_preview_limit_mb:
+                    await message.answer_document(FSInputFile(result.path), caption=result.title)
+                else:
+                    await message.answer_video(FSInputFile(result.path), caption=result.title)
             elif result.kind == "gif":
                 await message.answer_animation(FSInputFile(result.path), caption=result.title)
             elif result.kind == "audio":
