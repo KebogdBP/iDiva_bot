@@ -203,11 +203,7 @@ async def cancel(callback: CallbackQuery) -> None:
 @dp.callback_query(F.data == NEXT_ACTION_CALLBACK)
 async def next_action(callback: CallbackQuery) -> None:
     forget_user_state(callback.from_user.id)
-    await callback.message.edit_text(
-        "🚀 Погнали дальше!\n\n"
-        "🔗 Пришли новую ссылку на YouTube, TikTok, Instagram, VK, OK или другой сайт, "
-        "а я снова предложу, что с ней можно сделать. 🎬🎧✨"
-    )
+    await callback.message.edit_text("🔗 Бросай новую ссылку 🎬🎧")
     await callback.answer()
 
 

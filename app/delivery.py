@@ -16,7 +16,7 @@ def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
 
 def next_action_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✨ Что делаем дальше?", callback_data=NEXT_ACTION_CALLBACK)],
+        [InlineKeyboardButton(text="🔗 Бросай новую ссылку", callback_data=NEXT_ACTION_CALLBACK)],
     ])
 
 
@@ -74,7 +74,6 @@ class DeliveryService:
 async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
     if delivered:
         await message.answer(
-            "✅ Готово!\n\n"
-            "Файл уже у тебя в чате. Я на связи и готов к следующей магии загрузки. 🎬✨",
+            "✨👇",
             reply_markup=next_action_keyboard(),
         )
