@@ -11,6 +11,7 @@ class JobKind(StrEnum):
     DIRECT_AUDIO = "direct_audio"
     PLAYLIST_VIDEO = "playlist_video"
     PLAYLIST_AUDIO = "playlist_audio"
+    DOCUMENT = "document"
 
 
 class JobStatus(StrEnum):

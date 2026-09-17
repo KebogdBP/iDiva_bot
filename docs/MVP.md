@@ -20,6 +20,11 @@ Telegram bot that receives a media URL and returns a downloadable audio or video
 - GIF creation from a trimmed video fragment.
 - Limited playlist download for the first 3/5/10 audio items and first 3/5 video items.
 - Direct HTTP download links for files that are too large for Telegram upload.
+- Document MVP first slice:
+  - PDF/DOCX/TXT/image file intake from Telegram documents.
+  - Direct document links when the URL points to a supported file extension.
+  - PDF info with page count.
+  - PDF page extraction by ranges such as `1-3,5,8`.
 - systemd deployment to Raspberry Pi.
 - Python 3.12/3.13 runtime target.
 

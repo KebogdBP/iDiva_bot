@@ -9,8 +9,10 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .config import get_settings
 from .delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
+from .documents import DocumentInfo, DocumentService, is_document_url
 from .downloader import (
     DownloadCancelled,
+    DownloadResult,
     Downloader,
     TrimRequest,
     cleanup_stale_downloads_loop,
@@ -21,6 +23,7 @@ from .downloader import (
 from .file_share import (
     FileShareStore,
     cleanup_expired_loop,
+    format_file_size,
     start_file_share_server,
 )
 from .jobs import JobKind, JobStatus, JobStore
@@ -44,18 +47,25 @@ downloader = Downloader(
     gif_fps=settings.gif_fps,
     telegram_video_compatibility_mb=settings.telegram_video_preview_limit_mb,
 )
+documents = DocumentService(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
 jobs = JobStore()
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 delivery = DeliveryService(settings, shared_files)
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
+pending_documents: dict[int, DocumentInfo] = {}
+pending_document_steps: dict[int, dict] = {}
 
 
 def forget_user_state(user_id: int) -> None:
     pending_urls.pop(user_id, None)
     pending_direct_audio.pop(user_id, None)
     pending_trim.pop(user_id, None)
+    pending_document_steps.pop(user_id, None)
+    old_document = pending_documents.pop(user_id, None)
+    if old_document:
+        documents.cleanup(old_document.path)
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -148,11 +158,33 @@ def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
     ])
 
 
+def document_keyboard(info: DocumentInfo) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="doc:save")],
+    ]
+    if info.kind == "pdf":
+        buttons.extend([
+            [InlineKeyboardButton(text="ℹ️ Информация", callback_data="doc:info")],
+            [InlineKeyboardButton(text="✂️ Извлечь страницы", callback_data="doc:extract")],
+        ])
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def document_summary(info: DocumentInfo) -> str:
+    if info.kind == "pdf":
+        pages = info.page_count if info.page_count is not None else "неизвестно"
+        return f"📄 PDF: {info.title}\nСтраниц: {pages}\n\nЧто сделать?"
+    if info.kind == "image":
+        return f"🖼️ Изображение: {info.title}\n\nЧто сделать?"
+    return f"📄 Документ: {info.title}\n\nЧто сделать?"
+
+
 @dp.message(Command("start", "help"))
 async def start(message: Message) -> None:
     await message.answer(
         "Пришли ссылку на YouTube, TikTok, Instagram, VK, OK, SoundCloud или другой сайт. "
-        "Я предложу скачать видео или аудио."
+        "Еще можно прислать PDF/DOCX/TXT/картинку или прямую ссылку на документ."
     )
 
 
@@ -170,6 +202,11 @@ async def cancel_command(message: Message) -> None:
 
 @dp.message(F.text)
 async def handle_text(message: Message) -> None:
+    document_step = pending_document_steps.get(message.from_user.id)
+    if document_step:
+        await handle_document_step(message, document_step)
+        return
+
     trim_state = pending_trim.get(message.from_user.id)
     if trim_state:
         await handle_trim_time(message, trim_state)
@@ -181,6 +218,10 @@ async def handle_text(message: Message) -> None:
         return
 
     status = await message.answer("Анализирую ссылку...")
+    if is_document_url(url):
+        await handle_document_url(message, status, url)
+        return
+
     try:
         info = await downloader.analyze(url)
         pending_urls[message.from_user.id] = url
@@ -194,11 +235,122 @@ async def handle_text(message: Message) -> None:
         await status.edit_text(f"Не смог разобрать ссылку: {exc}")
 
 
+@dp.message(F.document)
+async def handle_document_upload(message: Message) -> None:
+    user_id = message.from_user.id
+    forget_user_state(user_id)
+    status = await message.answer("Получаю документ...")
+    temp_path = documents.work_dir / f"telegram-{message.document.file_unique_id}"
+    try:
+        filename = message.document.file_name or "document"
+        await bot.download(message.document, destination=temp_path)
+        info = await documents.import_local_file(temp_path, filename)
+        pending_documents[user_id] = info
+        await status.edit_text(document_summary(info), reply_markup=document_keyboard(info))
+    except Exception as exc:
+        logging.exception("Document upload failed")
+        await status.edit_text(f"Не получилось обработать документ: {exc}")
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+async def handle_document_url(message: Message, status: Message, url: str) -> None:
+    user_id = message.from_user.id
+    forget_user_state(user_id)
+    try:
+        info = await documents.download_url(url)
+        pending_documents[user_id] = info
+        await status.edit_text(document_summary(info), reply_markup=document_keyboard(info))
+    except Exception as exc:
+        logging.exception("Document URL failed")
+        await status.edit_text(f"Не получилось скачать документ: {exc}")
+
+
 @dp.callback_query(F.data == "cancel")
 async def cancel(callback: CallbackQuery) -> None:
     forget_user_state(callback.from_user.id)
     await callback.message.edit_text("Отменено.")
     await callback.answer()
+
+
+@dp.callback_query(F.data == "doc:save")
+async def save_document(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info:
+        await callback.message.edit_text("Документ потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text("Отправляю документ...")
+    await callback.answer()
+    result = DownloadResult(info.path, info.title, "document")
+    await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+
+
+@dp.callback_query(F.data == "doc:info")
+async def show_document_info(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info:
+        await callback.message.edit_text("Документ потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    if info.kind != "pdf":
+        await callback.message.edit_text("Информация пока доступна только для PDF.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(
+        f"📄 {info.title}\n"
+        f"Тип: PDF\n"
+        f"Размер: {format_file_size(info.path)}\n"
+        f"Страниц: {info.page_count}",
+        reply_markup=document_keyboard(info),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "doc:extract")
+async def ask_document_pages(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info:
+        await callback.message.edit_text("Документ потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    if info.kind != "pdf":
+        await callback.message.edit_text("Извлечение страниц пока доступно только для PDF.")
+        await callback.answer()
+        return
+    pending_document_steps[callback.from_user.id] = {"action": "extract_pages"}
+    await callback.message.edit_text(
+        f"Введи страницы, которые нужно извлечь из PDF.\n"
+        f"Например: 1-3,5,8\n"
+        f"Всего страниц: {info.page_count}"
+    )
+    await callback.answer()
+
+
+async def handle_document_step(message: Message, document_step: dict) -> None:
+    info = pending_documents.get(message.from_user.id)
+    if not info:
+        pending_document_steps.pop(message.from_user.id, None)
+        await message.answer("Документ потерялся. Пришли его еще раз.")
+        return
+    if document_step.get("action") != "extract_pages":
+        pending_document_steps.pop(message.from_user.id, None)
+        await message.answer("Не понял действие с документом. Пришли документ еще раз.")
+        return
+    status = await message.answer("Извлекаю страницы...")
+    result = None
+    user_id = message.from_user.id
+    try:
+        jobs.start(user_id, JobKind.DOCUMENT, "PDF страницы")
+        result = await documents.extract_pdf_pages(info.path, message.text or "")
+        pending_document_steps.pop(user_id, None)
+        await finish_download_message(status, user_id, "Отправляю PDF...")
+        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+    except Exception as exc:
+        logging.exception("Document pages extraction failed")
+        await status.edit_text(f"Не получилось извлечь страницы: {exc}")
+    finally:
+        jobs.finish(user_id)
 
 
 @dp.callback_query(F.data == NEXT_ACTION_CALLBACK)
