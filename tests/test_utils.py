@@ -354,8 +354,10 @@ def test_ensure_telegram_video_compatible_reencodes_unsupported_video(
     ffmpeg_cmd = captured_cmds[-1]
     assert "-c:v" in ffmpeg_cmd
     assert ffmpeg_cmd[ffmpeg_cmd.index("-c:v") + 1] == "libx264"
-    assert "-pix_fmt" in ffmpeg_cmd
-    assert ffmpeg_cmd[ffmpeg_cmd.index("-pix_fmt") + 1] == "yuv420p"
+    assert "-vf" in ffmpeg_cmd
+    video_filter = ffmpeg_cmd[ffmpeg_cmd.index("-vf") + 1]
+    assert "setsar=1" in video_filter
+    assert "format=yuv420p" in video_filter
     assert "-movflags" in ffmpeg_cmd
     assert ffmpeg_cmd[ffmpeg_cmd.index("-movflags") + 1] == "+faststart"
 
@@ -499,6 +501,8 @@ def test_trim_video_file_builds_ffmpeg_command(
     assert "10" in captured_cmd
     assert "-t" in captured_cmd
     assert "5" in captured_cmd
+    assert "-vf" in captured_cmd
+    assert "setsar=1" in captured_cmd[captured_cmd.index("-vf") + 1]
     assert not source.exists()
 
 

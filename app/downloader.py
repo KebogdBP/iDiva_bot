@@ -301,6 +301,9 @@ class Downloader:
             raise RuntimeError("Файл не был создан")
         return files[0]
 
+    def _telegram_video_filter(self) -> str:
+        return "scale=trunc(ih*dar/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p"
+
     def _audio_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         if quality not in VALID_AUDIO_QUALITIES:
             raise ValueError(f"Unsupported audio quality: {quality}")
@@ -411,7 +414,7 @@ class Downloader:
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "23",
-            "-pix_fmt", "yuv420p",
+            "-vf", self._telegram_video_filter(),
             "-c:a", "aac",
             "-b:a", "128k",
             "-movflags", "+faststart",
@@ -479,8 +482,8 @@ class Downloader:
             "veryfast",
             "-crf",
             "23",
-            "-pix_fmt",
-            "yuv420p",
+            "-vf",
+            self._telegram_video_filter(),
             "-c:a",
             "aac",
             "-b:a",
