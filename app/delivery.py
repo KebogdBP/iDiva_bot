@@ -5,9 +5,18 @@ from .config import Settings
 from .file_share import FileShareStore, build_download_url, file_size_mb, format_file_size
 
 
+NEXT_ACTION_CALLBACK = "next:send_link"
+
+
 def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⬇️ Скачать файл", url=url)],
+    ])
+
+
+def next_action_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✨ Что делаем дальше?", callback_data=NEXT_ACTION_CALLBACK)],
     ])
 
 
@@ -64,4 +73,8 @@ class DeliveryService:
 
 async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
     if delivered:
-        await message.answer("Готово.")
+        await message.answer(
+            "✅ Готово!\n\n"
+            "Файл уже у тебя в чате. Я на связи и готов к следующей магии загрузки. 🎬✨",
+            reply_markup=next_action_keyboard(),
+        )

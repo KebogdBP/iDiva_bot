@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .config import get_settings
-from .delivery import DeliveryService, answer_done_if_delivered
+from .delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
 from .downloader import (
     DownloadCancelled,
     Downloader,
@@ -197,6 +197,17 @@ async def handle_text(message: Message) -> None:
 async def cancel(callback: CallbackQuery) -> None:
     forget_user_state(callback.from_user.id)
     await callback.message.edit_text("Отменено.")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == NEXT_ACTION_CALLBACK)
+async def next_action(callback: CallbackQuery) -> None:
+    forget_user_state(callback.from_user.id)
+    await callback.message.edit_text(
+        "🚀 Погнали дальше!\n\n"
+        "🔗 Пришли новую ссылку на YouTube, TikTok, Instagram, VK, OK или другой сайт, "
+        "а я снова предложу, что с ней можно сделать. 🎬🎧✨"
+    )
     await callback.answer()
 
 

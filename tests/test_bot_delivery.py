@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.delivery import DeliveryService, answer_done_if_delivered
+from app.delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
 from app.file_share import FileShareStore
 
 
@@ -12,9 +12,11 @@ class FakeMessage:
     def __init__(self) -> None:
         self.answers: list[str] = []
         self.audio_paths: list[Path] = []
+        self.reply_markups = []
 
     async def answer(self, text: str, **kwargs) -> None:
         self.answers.append(text)
+        self.reply_markups.append(kwargs.get("reply_markup"))
 
     async def answer_audio(self, file, caption: str) -> None:
         self.audio_paths.append(Path(file.path))
@@ -44,7 +46,8 @@ def test_send_or_share_result_reports_failure_without_public_base_url(monkeypatc
 
         assert delivered is False
         assert any("Прямая ссылка не настроена" in answer for answer in message.answers)
-        assert "Готово." not in message.answers
+        assert not any("Готово" in answer for answer in message.answers)
+        assert all(markup is None for markup in message.reply_markups)
 
     asyncio.run(run())
 
@@ -63,6 +66,9 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
 
         assert delivered is True
         assert message.audio_paths == [path]
-        assert "Готово." in message.answers
+        assert any("Готово" in answer for answer in message.answers)
+        keyboard = message.reply_markups[-1].inline_keyboard
+        assert keyboard[0][0].text == "✨ Что делаем дальше?"
+        assert keyboard[0][0].callback_data == NEXT_ACTION_CALLBACK
 
     asyncio.run(run())
