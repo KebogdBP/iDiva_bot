@@ -31,6 +31,8 @@ rsync -az --delete \
   --exclude "deploy" \
   --exclude "downloads" \
   --exclude "shared_downloads" \
+  --exclude "telegram-bot-api-data" \
+  --exclude "telegram-bot-api.env" \
   --exclude "*.pyc" \
   ./ "${REMOTE}:${REMOTE_DIR}/"
 
