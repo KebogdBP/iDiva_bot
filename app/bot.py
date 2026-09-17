@@ -15,6 +15,7 @@ from .downloader import (
     DownloadResult,
     Downloader,
     TrimRequest,
+    UploadedMediaInfo,
     cleanup_stale_downloads_loop,
     extract_first_url,
     format_time,
@@ -56,6 +57,8 @@ pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
 pending_documents: dict[int, DocumentInfo] = {}
 pending_document_steps: dict[int, dict] = {}
+pending_uploaded_media: dict[int, UploadedMediaInfo] = {}
+pending_uploaded_media_steps: dict[int, dict] = {}
 
 
 def forget_user_state(user_id: int) -> None:
@@ -63,9 +66,13 @@ def forget_user_state(user_id: int) -> None:
     pending_direct_audio.pop(user_id, None)
     pending_trim.pop(user_id, None)
     pending_document_steps.pop(user_id, None)
+    pending_uploaded_media_steps.pop(user_id, None)
     old_document = pending_documents.pop(user_id, None)
     if old_document:
         documents.cleanup(old_document.path)
+    old_media = pending_uploaded_media.pop(user_id, None)
+    if old_media:
+        downloader.cleanup(old_media.path)
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -180,6 +187,34 @@ def document_summary(info: DocumentInfo) -> str:
     return f"📄 Документ: {info.title}\n\nЧто сделать?"
 
 
+def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
+        [
+            InlineKeyboardButton(text="🗜️ MP3 128", callback_data="media_audio_compress:128"),
+            InlineKeyboardButton(text="🗜️ MP3 96", callback_data="media_audio_compress:96"),
+        ],
+        [InlineKeyboardButton(text="🗜️ MP3 64", callback_data="media_audio_compress:64")],
+        [InlineKeyboardButton(text="✂️ Обрезать", callback_data="media_audio_trim")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def uploaded_video_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
+        [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data="media_video_trim")],
+        [InlineKeyboardButton(text="🎞️ Сделать GIF", callback_data="media_video_gif")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def uploaded_media_summary(info: UploadedMediaInfo) -> str:
+    if info.kind == "video":
+        return f"🎬 Видео: {info.title}\n\nЧто сделать с файлом?"
+    return f"🎧 Аудио: {info.title}\n\nЧто сделать с файлом?"
+
+
 @dp.message(Command("start", "help"))
 async def start(message: Message) -> None:
     await message.answer(
@@ -202,6 +237,11 @@ async def cancel_command(message: Message) -> None:
 
 @dp.message(F.text)
 async def handle_text(message: Message) -> None:
+    media_step = pending_uploaded_media_steps.get(message.from_user.id)
+    if media_step:
+        await handle_uploaded_media_time(message, media_step)
+        return
+
     document_step = pending_document_steps.get(message.from_user.id)
     if document_step:
         await handle_document_step(message, document_step)
@@ -235,8 +275,25 @@ async def handle_text(message: Message) -> None:
         await status.edit_text(f"Не смог разобрать ссылку: {exc}")
 
 
+@dp.message(F.audio)
+async def handle_audio_upload(message: Message) -> None:
+    await handle_uploaded_media(message, message.audio, message.audio.file_name or "audio.mp3", "audio")
+
+
+@dp.message(F.video)
+async def handle_video_upload(message: Message) -> None:
+    await handle_uploaded_media(message, message.video, message.video.file_name or "video.mp4", "video")
+
+
 @dp.message(F.document)
 async def handle_document_upload(message: Message) -> None:
+    mime_type = (message.document.mime_type or "").lower()
+    if mime_type.startswith("audio/"):
+        await handle_uploaded_media(message, message.document, message.document.file_name or "audio")
+        return
+    if mime_type.startswith("video/"):
+        await handle_uploaded_media(message, message.document, message.document.file_name or "video", "video")
+        return
     user_id = message.from_user.id
     forget_user_state(user_id)
     status = await message.answer("Получаю документ...")
@@ -250,6 +307,25 @@ async def handle_document_upload(message: Message) -> None:
     except Exception as exc:
         logging.exception("Document upload failed")
         await status.edit_text(f"Не получилось обработать документ: {exc}")
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+async def handle_uploaded_media(message: Message, telegram_file, filename: str, kind: str = "audio") -> None:
+    user_id = message.from_user.id
+    forget_user_state(user_id)
+    status = await message.answer("Получаю файл...")
+    suffix = "." + filename.rsplit(".", 1)[1] if "." in filename else (".mp4" if kind == "video" else ".mp3")
+    temp_path = downloader.download_dir / f"telegram-media-{telegram_file.file_unique_id}{suffix}"
+    try:
+        await bot.download(telegram_file, destination=temp_path)
+        info = await downloader.import_media_file(temp_path, filename, kind)
+        pending_uploaded_media[user_id] = info
+        keyboard = uploaded_video_keyboard() if kind == "video" else uploaded_audio_keyboard()
+        await status.edit_text(uploaded_media_summary(info), reply_markup=keyboard)
+    except Exception as exc:
+        logging.exception("Uploaded media failed")
+        await status.edit_text(f"Не получилось обработать файл: {exc}")
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -349,6 +425,152 @@ async def handle_document_step(message: Message, document_step: dict) -> None:
     except Exception as exc:
         logging.exception("Document pages extraction failed")
         await status.edit_text(f"Не получилось извлечь страницы: {exc}")
+    finally:
+        jobs.finish(user_id)
+
+
+@dp.callback_query(F.data == "media:save")
+async def save_uploaded_media(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info:
+        await callback.message.edit_text("Файл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text("Отправляю файл...")
+    await callback.answer()
+    result = DownloadResult(info.path, info.title, info.kind)
+    await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+
+
+@dp.callback_query(F.data.startswith("media_audio_compress:"))
+async def compress_uploaded_audio(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "audio":
+        await callback.message.edit_text("Аудиофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    quality = callback.data.split(":", 1)[1]
+    await callback.message.edit_text(f"Сжимаю аудио в MP3 {quality}...")
+    await callback.answer()
+    result = None
+    user_id = callback.from_user.id
+    try:
+        jobs.start(user_id, JobKind.AUDIO, f"сжатие файла MP3 {quality}")
+        result = await downloader.compress_audio_file(
+            info.path,
+            quality,
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+    except DownloadCancelled:
+        await callback.message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Uploaded audio compression failed")
+        await callback.message.answer(f"Не получилось сжать аудио: {exc}")
+    finally:
+        jobs.finish(user_id)
+
+
+@dp.callback_query(F.data == "media_audio_trim")
+async def ask_uploaded_audio_trim_start(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "audio":
+        await callback.message.edit_text("Аудиофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    pending_uploaded_media_steps[callback.from_user.id] = {"kind": "audio", "action": "trim", "step": "start"}
+    await callback.message.edit_text("Введи начальное время аудиофрагмента. Например: 1:05")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "media_video_trim")
+async def ask_uploaded_video_trim_start(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "video":
+        await callback.message.edit_text("Видеофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    pending_uploaded_media_steps[callback.from_user.id] = {"kind": "video", "action": "trim", "step": "start"}
+    await callback.message.edit_text("Введи начальное время фрагмента. Например: 1:05")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "media_video_gif")
+async def ask_uploaded_video_gif_start(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "video":
+        await callback.message.edit_text("Видеофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    pending_uploaded_media_steps[callback.from_user.id] = {"kind": "video", "action": "gif", "step": "start"}
+    await callback.message.edit_text(
+        f"Введи начальное время GIF. Например: 1:05\n"
+        f"Максимальная длина GIF: {settings.gif_max_seconds} сек."
+    )
+    await callback.answer()
+
+
+async def handle_uploaded_media_time(message: Message, media_step: dict) -> None:
+    try:
+        value = parse_time_input(message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+
+    if media_step["step"] == "start":
+        media_step["start"] = value
+        media_step["step"] = "end"
+        await message.answer("Теперь введи конечное время. Например: 1:25")
+        return
+
+    start = int(media_step["start"])
+    if value <= start:
+        await message.answer("Конечное время должно быть больше начального.")
+        return
+    if media_step.get("action") == "gif" and value - start > settings.gif_max_seconds:
+        await message.answer(f"GIF-фрагмент должен быть не длиннее {settings.gif_max_seconds} секунд.")
+        return
+
+    info = pending_uploaded_media.get(message.from_user.id)
+    if not info:
+        pending_uploaded_media_steps.pop(message.from_user.id, None)
+        await message.answer("Файл потерялся. Пришли его еще раз.")
+        return
+
+    pending_uploaded_media_steps.pop(message.from_user.id, None)
+    status = await message.answer("Обрабатываю файл...")
+    result = None
+    user_id = message.from_user.id
+    trim = TrimRequest(start=start, end=value)
+    try:
+        if media_step["kind"] == "audio":
+            jobs.start(user_id, JobKind.AUDIO, "обрезка аудиофайла")
+            result = await downloader.trim_audio_file(
+                info.path,
+                trim,
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        elif media_step["action"] == "gif":
+            jobs.start(user_id, JobKind.GIF, "GIF из видеофайла")
+            result = await downloader.convert_video_file_to_gif(
+                info.path,
+                trim,
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        else:
+            jobs.start(user_id, JobKind.VIDEO, "обрезка видеофайла")
+            result = await downloader.trim_video_file(
+                info.path,
+                trim,
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        await finish_download_message(status, user_id, "Отправляю файл...")
+        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+    except DownloadCancelled:
+        await message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Uploaded media processing failed")
+        await status.edit_text(f"Не получилось обработать файл: {exc}")
     finally:
         jobs.finish(user_id)
 

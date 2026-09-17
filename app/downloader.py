@@ -44,6 +44,13 @@ class DownloadResult:
 
 
 @dataclass(frozen=True)
+class UploadedMediaInfo:
+    path: Path
+    title: str
+    kind: str
+
+
+@dataclass(frozen=True)
 class TrimRequest:
     start: int | None = None
     end: int | None = None
@@ -204,6 +211,21 @@ class Downloader:
 
     async def download_audio(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
+
+    async def import_media_file(self, source: Path, filename: str, kind: str) -> UploadedMediaInfo:
+        return await asyncio.to_thread(self._import_media_file_sync, source, filename, kind)
+
+    async def compress_audio_file(self, input_path: Path, quality: str, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._compress_audio_file_sync, input_path, quality, should_cancel)
+
+    async def trim_audio_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._trim_audio_file_sync, input_path, trim, should_cancel)
+
+    async def trim_video_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._trim_uploaded_video_file_sync, input_path, trim, should_cancel)
+
+    async def convert_video_file_to_gif(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._convert_uploaded_video_to_gif_sync, input_path, trim, should_cancel)
 
     async def find_direct_audio(self, url: str) -> tuple[list[DirectAudioFile], str]:
         return await asyncio.to_thread(find_direct_audio_links, url, self.proxy_url)
@@ -566,6 +588,105 @@ class Downloader:
         except Exception:
             self.cleanup_workdir(workdir)
             raise
+
+    def _import_media_file_sync(self, source: Path, filename: str, kind: str) -> UploadedMediaInfo:
+        if kind not in {"audio", "video"}:
+            raise ValueError("Unsupported uploaded media kind")
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            destination = workdir / safe_name(filename, f"{kind}{source.suffix}")
+            if not destination.suffix and source.suffix:
+                destination = destination.with_suffix(source.suffix)
+            shutil.copy2(source, destination)
+            self.assert_sendable(destination)
+            return UploadedMediaInfo(destination, destination.name, kind)
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
+
+    def _compress_audio_file_sync(self, input_path: Path, quality: str, should_cancel=None) -> DownloadResult:
+        if quality not in {"320", "192", "128", "96", "64"}:
+            raise ValueError(f"Unsupported audio quality: {quality}")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        output_path = input_path.with_name(f"{input_path.stem}_mp3_{quality}.mp3")
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-vn",
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            f"{quality}k",
+            "-y",
+            str(output_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось сжать аудио: {details}")
+        self.assert_sendable(output_path)
+        return DownloadResult(output_path, output_path.name, "audio")
+
+    def _trim_audio_file_sync(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        if trim.start is None or trim.end is None:
+            raise ValueError("Для обрезки аудио нужно указать начальное и конечное время")
+        if trim.end <= trim.start:
+            raise ValueError("Конечное время должно быть больше начального")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        output_path = input_path.with_name(f"{input_path.stem}_trimmed.mp3")
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            str(trim.start),
+            "-t",
+            str(trim.end - trim.start),
+            "-i",
+            str(input_path),
+            "-vn",
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+            "-y",
+            str(output_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось обрезать аудио: {details}")
+        self.assert_sendable(output_path)
+        return DownloadResult(output_path, output_path.name, "audio")
+
+    def _trim_uploaded_video_file_sync(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        working_copy = input_path.with_name(f"{input_path.stem}_trim_source_{uuid.uuid4().hex}{input_path.suffix}")
+        shutil.copy2(input_path, working_copy)
+        output_path = self._trim_video_file(working_copy, trim, should_cancel)
+        self.assert_sendable(output_path)
+        return DownloadResult(output_path, output_path.name, "video")
+
+    def _convert_uploaded_video_to_gif_sync(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+        if trim.start is None or trim.end is None:
+            raise ValueError("Для GIF нужно указать начальное и конечное время")
+        duration = trim.duration()
+        if duration is None or duration <= 0:
+            raise ValueError("Конечное время должно быть больше начального")
+        if duration > self.gif_max_seconds:
+            raise ValueError(f"GIF-фрагмент не должен быть длиннее {self.gif_max_seconds} секунд")
+        working_copy = input_path.with_name(f"{input_path.stem}_gif_source_{uuid.uuid4().hex}{input_path.suffix}")
+        shutil.copy2(input_path, working_copy)
+        gif_path = self._convert_video_to_gif(working_copy, trim, should_cancel)
+        self.assert_sendable(gif_path)
+        return DownloadResult(gif_path, gif_path.name, "gif")
 
     def _download_direct_audio_sync(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         workdir = self.download_dir / uuid.uuid4().hex

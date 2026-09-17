@@ -435,6 +435,79 @@ def test_audio_download_supports_compressed_mp3_quality(
     assert result.path.exists()
 
 
+def test_import_media_file_copies_uploaded_audio(tmp_path: Path) -> None:
+    source = tmp_path / "upload.mp3"
+    source.write_bytes(b"x" * 20 * 1024)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+
+    info = downloader._import_media_file_sync(source, "voice.mp3", "audio")
+
+    assert info.kind == "audio"
+    assert info.title == "voice.mp3"
+    assert info.path.exists()
+    assert info.path.parent.parent == downloader.download_dir
+
+
+def test_compress_audio_file_builds_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"audio")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"mp3")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._compress_audio_file_sync(source, "96")
+
+    cmd = captured_cmds[0]
+    assert result.kind == "audio"
+    assert result.path.name == "source_mp3_96.mp3"
+    assert cmd[cmd.index("-codec:a") + 1] == "libmp3lame"
+    assert cmd[cmd.index("-b:a") + 1] == "96k"
+
+
+def test_trim_audio_file_builds_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.m4a"
+    source.write_bytes(b"audio")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"trimmed")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._trim_audio_file_sync(source, TrimRequest(start=10, end=15))
+
+    cmd = captured_cmds[0]
+    assert result.kind == "audio"
+    assert result.path.name == "source_trimmed.mp3"
+    assert cmd[cmd.index("-ss") + 1] == "10"
+    assert cmd[cmd.index("-t") + 1] == "5"
+
+
 def test_playlist_audio_uses_limit_and_quality(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
