@@ -30,6 +30,7 @@ rsync -az --delete \
   --exclude ".pytest_cache" \
   --exclude "deploy" \
   --exclude "downloads" \
+  --exclude "logs" \
   --exclude "shared_downloads" \
   --exclude "telegram-bot-api-data" \
   --exclude "telegram-bot-api.env" \

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from contextlib import suppress
 
 from aiogram import Bot, Dispatcher, F
@@ -8,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .config import get_settings
+from .audit import AuditLogger
 from .delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
 from .documents import DocumentInfo, DocumentService, is_document_url
 from .downloader import (
@@ -53,6 +55,7 @@ documents = DocumentService(settings.download_dir, settings.max_file_mb, proxy_u
 jobs = JobStore()
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 delivery = DeliveryService(settings, shared_files)
+audit = AuditLogger(settings.audit_log_path)
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
@@ -87,6 +90,10 @@ def is_temporary_file_error(exc: Exception) -> bool:
 
 
 async def download_telegram_file_with_retry(telegram_file, destination) -> None:
+    if settings.telegram_api_base_url and copy_local_bot_api_file(settings.telegram_bot_token, telegram_file, destination):
+        logging.info("Telegram file copied from local Bot API storage")
+        return
+
     delays = [1, 2, 4, 8]
     last_error: Exception | None = None
     for attempt, delay in enumerate([0, *delays], start=1):
@@ -107,6 +114,15 @@ async def download_telegram_file_with_retry(telegram_file, destination) -> None:
         return
     if last_error:
         raise last_error
+
+
+async def audit_message(message: Message, action: str, *, status: str = "ok", detail: dict | None = None) -> None:
+    await audit.log(action, user=message.from_user, chat=message.chat, status=status, detail=detail)
+
+
+async def audit_callback(callback: CallbackQuery, action: str, *, status: str = "ok", detail: dict | None = None) -> None:
+    chat = callback.message.chat if callback.message else None
+    await audit.log(action, user=callback.from_user, chat=chat, status=status, detail=detail)
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -251,6 +267,7 @@ def uploaded_media_summary(info: UploadedMediaInfo) -> str:
 
 @dp.message(Command("start", "help"))
 async def start(message: Message) -> None:
+    await audit_message(message, "command_start")
     await message.answer(
         "Пришли ссылку на YouTube, TikTok, Instagram, VK, OK, SoundCloud или другой сайт. "
         "Еще можно прислать PDF/DOCX/TXT/картинку или прямую ссылку на документ."
@@ -259,6 +276,7 @@ async def start(message: Message) -> None:
 
 @dp.message(Command("status"))
 async def status(message: Message) -> None:
+    await audit_message(message, "command_status")
     await message.answer(jobs.describe(message.from_user.id))
 
 
@@ -266,6 +284,7 @@ async def status(message: Message) -> None:
 async def cancel_command(message: Message) -> None:
     forget_user_state(message.from_user.id)
     cancelled = jobs.cancel(message.from_user.id)
+    await audit_message(message, "command_cancel", detail={"cancelled": cancelled})
     await message.answer("Текущая задача будет остановлена." if cancelled else "Активных задач нет.")
 
 
@@ -291,6 +310,7 @@ async def handle_text(message: Message) -> None:
         await message.answer("Пришли ссылку, и я попробую достать из нее видео или аудио.")
         return
 
+    await audit_message(message, "url_received", detail={"url": url})
     status = await message.answer("Анализирую ссылку...")
     if is_document_url(url):
         await handle_document_url(message, status, url)
@@ -306,22 +326,30 @@ async def handle_text(message: Message) -> None:
         )
     except Exception as exc:
         logging.exception("Analyze failed")
+        await audit_message(message, "url_analyze", status="error", detail={"url": url, "error": str(exc)})
         await status.edit_text(f"Не смог разобрать ссылку: {exc}")
 
 
 @dp.message(F.audio)
 async def handle_audio_upload(message: Message) -> None:
+    await audit_message(message, "audio_upload_received", detail={"file_name": message.audio.file_name, "file_size": message.audio.file_size})
     await handle_uploaded_media(message, message.audio, message.audio.file_name or "audio.mp3", "audio")
 
 
 @dp.message(F.video)
 async def handle_video_upload(message: Message) -> None:
+    await audit_message(message, "video_upload_received", detail={"file_name": message.video.file_name, "file_size": message.video.file_size})
     await handle_uploaded_media(message, message.video, message.video.file_name or "video.mp4", "video")
 
 
 @dp.message(F.document)
 async def handle_document_upload(message: Message) -> None:
     mime_type = (message.document.mime_type or "").lower()
+    await audit_message(
+        message,
+        "document_upload_received",
+        detail={"file_name": message.document.file_name, "file_size": message.document.file_size, "mime_type": mime_type},
+    )
     if mime_type.startswith("audio/"):
         await handle_uploaded_media(message, message.document, message.document.file_name or "audio")
         return
@@ -333,13 +361,30 @@ async def handle_document_upload(message: Message) -> None:
     status = await message.answer("Получаю документ...")
     temp_path = documents.work_dir / f"telegram-{message.document.file_unique_id}"
     try:
+        started_at = time.monotonic()
         filename = message.document.file_name or "document"
         await download_telegram_file_with_retry(message.document, temp_path)
+        downloaded_at = time.monotonic()
         info = await documents.import_local_file(temp_path, filename)
+        imported_at = time.monotonic()
         pending_documents[user_id] = info
         await status.edit_text(document_summary(info), reply_markup=document_keyboard(info))
+        finished_at = time.monotonic()
+        timing = {
+            "file_name": filename,
+            "file_size": message.document.file_size,
+            "kind": info.kind,
+            "pages": info.page_count,
+            "download_ms": round((downloaded_at - started_at) * 1000),
+            "import_ms": round((imported_at - downloaded_at) * 1000),
+            "reply_ms": round((finished_at - imported_at) * 1000),
+            "total_ms": round((finished_at - started_at) * 1000),
+        }
+        logging.info("Document upload timing: %s", timing)
+        await audit_message(message, "document_upload_ready", detail=timing)
     except Exception as exc:
         logging.exception("Document upload failed")
+        await audit_message(message, "document_upload_ready", status="error", detail={"file_name": message.document.file_name, "error": str(exc)})
         await status.edit_text(f"Не получилось обработать документ: {exc}")
     finally:
         temp_path.unlink(missing_ok=True)
@@ -352,13 +397,24 @@ async def handle_uploaded_media(message: Message, telegram_file, filename: str, 
     suffix = "." + filename.rsplit(".", 1)[1] if "." in filename else (".mp4" if kind == "video" else ".mp3")
     temp_path = downloader.download_dir / f"telegram-media-{telegram_file.file_unique_id}{suffix}"
     try:
+        started_at = time.monotonic()
         await download_telegram_file_with_retry(telegram_file, temp_path)
         info = await downloader.import_media_file(temp_path, filename, kind)
         pending_uploaded_media[user_id] = info
         keyboard = uploaded_video_keyboard() if kind == "video" else uploaded_audio_keyboard()
         await status.edit_text(uploaded_media_summary(info), reply_markup=keyboard)
+        await audit_message(
+            message,
+            f"{kind}_upload_ready",
+            detail={
+                "file_name": filename,
+                "file_size": getattr(telegram_file, "file_size", None),
+                "total_ms": round((time.monotonic() - started_at) * 1000),
+            },
+        )
     except Exception as exc:
         logging.exception("Uploaded media failed")
+        await audit_message(message, f"{kind}_upload_ready", status="error", detail={"file_name": filename, "error": str(exc)})
         await status.edit_text(f"Не получилось обработать файл: {exc}")
     finally:
         temp_path.unlink(missing_ok=True)
@@ -370,15 +426,18 @@ async def handle_document_url(message: Message, status: Message, url: str) -> No
     try:
         info = await documents.download_url(url)
         pending_documents[user_id] = info
+        await audit_message(message, "document_url_ready", detail={"url": url, "kind": info.kind, "file_size": info.size_bytes, "pages": info.page_count})
         await status.edit_text(document_summary(info), reply_markup=document_keyboard(info))
     except Exception as exc:
         logging.exception("Document URL failed")
+        await audit_message(message, "document_url_ready", status="error", detail={"url": url, "error": str(exc)})
         await status.edit_text(f"Не получилось скачать документ: {exc}")
 
 
 @dp.callback_query(F.data == "cancel")
 async def cancel(callback: CallbackQuery) -> None:
     forget_user_state(callback.from_user.id)
+    await audit_callback(callback, "cancel")
     await callback.message.edit_text("Отменено.")
     await callback.answer()
 
@@ -393,7 +452,9 @@ async def save_document(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Отправляю документ...")
     await callback.answer()
     result = DownloadResult(info.path, info.title, "document")
-    await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+    delivered = await delivery.send_or_share_result(callback.message, result)
+    await audit_callback(callback, "document_save", detail={"title": info.title, "file_size": info.size_bytes, "delivered": delivered})
+    await answer_done_if_delivered(callback.message, delivered)
 
 
 @dp.callback_query(F.data == "doc:info")
@@ -414,6 +475,7 @@ async def show_document_info(callback: CallbackQuery) -> None:
         f"Страниц: {info.page_count}",
         reply_markup=document_keyboard(info),
     )
+    await audit_callback(callback, "document_info", detail={"title": info.title, "file_size": info.size_bytes, "pages": info.page_count})
     await callback.answer()
 
 
@@ -434,6 +496,7 @@ async def ask_document_pages(callback: CallbackQuery) -> None:
         f"Например: 1-3,5,8\n"
         f"Всего страниц: {info.page_count}"
     )
+    await audit_callback(callback, "document_extract_requested", detail={"title": info.title, "pages": info.page_count})
     await callback.answer()
 
 
@@ -455,9 +518,12 @@ async def handle_document_step(message: Message, document_step: dict) -> None:
         result = await documents.extract_pdf_pages(info.path, message.text or "")
         pending_document_steps.pop(user_id, None)
         await finish_download_message(status, user_id, "Отправляю PDF...")
-        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_message(message, "document_extract_finished", detail={"title": info.title, "pages": message.text, "delivered": delivered})
+        await answer_done_if_delivered(message, delivered)
     except Exception as exc:
         logging.exception("Document pages extraction failed")
+        await audit_message(message, "document_extract_finished", status="error", detail={"title": info.title, "pages": message.text, "error": str(exc)})
         await status.edit_text(f"Не получилось извлечь страницы: {exc}")
     finally:
         jobs.finish(user_id)
@@ -473,7 +539,9 @@ async def save_uploaded_media(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Отправляю файл...")
     await callback.answer()
     result = DownloadResult(info.path, info.title, info.kind)
-    await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+    delivered = await delivery.send_or_share_result(callback.message, result)
+    await audit_callback(callback, "uploaded_media_save", detail={"title": info.title, "kind": info.kind, "delivered": delivered})
+    await answer_done_if_delivered(callback.message, delivered)
 
 
 @dp.callback_query(F.data.startswith("media_audio_compress:"))
@@ -495,11 +563,15 @@ async def compress_uploaded_audio(callback: CallbackQuery) -> None:
             quality,
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
-        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(callback, "uploaded_audio_compress", detail={"title": info.title, "quality": quality, "delivered": delivered})
+        await answer_done_if_delivered(callback.message, delivered)
     except DownloadCancelled:
+        await audit_callback(callback, "uploaded_audio_compress", status="cancelled", detail={"title": info.title, "quality": quality})
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Uploaded audio compression failed")
+        await audit_callback(callback, "uploaded_audio_compress", status="error", detail={"title": info.title, "quality": quality, "error": str(exc)})
         await callback.message.answer(f"Не получилось сжать аудио: {exc}")
     finally:
         jobs.finish(user_id)
@@ -513,6 +585,7 @@ async def ask_uploaded_audio_trim_start(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     pending_uploaded_media_steps[callback.from_user.id] = {"kind": "audio", "action": "trim", "step": "start"}
+    await audit_callback(callback, "uploaded_audio_trim_requested", detail={"title": info.title})
     await callback.message.edit_text("Введи начальное время аудиофрагмента. Например: 1:05")
     await callback.answer()
 
@@ -525,6 +598,7 @@ async def ask_uploaded_video_trim_start(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     pending_uploaded_media_steps[callback.from_user.id] = {"kind": "video", "action": "trim", "step": "start"}
+    await audit_callback(callback, "uploaded_video_trim_requested", detail={"title": info.title})
     await callback.message.edit_text("Введи начальное время фрагмента. Например: 1:05")
     await callback.answer()
 
@@ -537,6 +611,7 @@ async def ask_uploaded_video_gif_start(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     pending_uploaded_media_steps[callback.from_user.id] = {"kind": "video", "action": "gif", "step": "start"}
+    await audit_callback(callback, "uploaded_video_gif_requested", detail={"title": info.title})
     await callback.message.edit_text(
         f"Введи начальное время GIF. Например: 1:05\n"
         f"Максимальная длина GIF: {settings.gif_max_seconds} сек."
@@ -599,11 +674,24 @@ async def handle_uploaded_media_time(message: Message, media_step: dict) -> None
                 should_cancel=lambda: jobs.is_cancelled(user_id),
             )
         await finish_download_message(status, user_id, "Отправляю файл...")
-        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_message(
+            message,
+            f"uploaded_{media_step['kind']}_{media_step['action']}_finished",
+            detail={"title": info.title, "start": start, "end": value, "delivered": delivered},
+        )
+        await answer_done_if_delivered(message, delivered)
     except DownloadCancelled:
+        await audit_message(message, f"uploaded_{media_step['kind']}_{media_step['action']}_finished", status="cancelled", detail={"title": info.title})
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Uploaded media processing failed")
+        await audit_message(
+            message,
+            f"uploaded_{media_step['kind']}_{media_step['action']}_finished",
+            status="error",
+            detail={"title": info.title, "start": start, "end": value, "error": str(exc)},
+        )
         await status.edit_text(f"Не получилось обработать файл: {exc}")
     finally:
         jobs.finish(user_id)
