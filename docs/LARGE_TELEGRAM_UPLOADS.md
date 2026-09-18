@@ -72,12 +72,20 @@ For the current Raspberry Pi deployment, create a host symlink:
 ```bash
 sudo mkdir -p /var/lib
 sudo ln -sfn /srv/apps/media-downloader-bot/telegram-bot-api-data /var/lib/telegram-bot-api
-sudo chown -R kebogd:kebogd /srv/apps/media-downloader-bot/telegram-bot-api-data
-sudo chmod -R u+rwX,go-rwx /srv/apps/media-downloader-bot/telegram-bot-api-data
+sudo chown -R 101:101 /srv/apps/media-downloader-bot/telegram-bot-api-data
+sudo find /srv/apps/media-downloader-bot/telegram-bot-api-data -type d -exec chmod 700 {} \;
+sudo find /srv/apps/media-downloader-bot/telegram-bot-api-data -type f -exec chmod 600 {} \;
+sudo setfacl -R -m u:kebogd:rX /srv/apps/media-downloader-bot/telegram-bot-api-data
+sudo setfacl -R -d -m u:kebogd:rX /srv/apps/media-downloader-bot/telegram-bot-api-data
 ```
 
-Without this, uploads sent to the bot can fail with `FileNotFoundError` when aiogram tries to read
-the local Telegram Bot API file path.
+UID `101` is the `telegram-bot-api` user inside the current Docker image. The host user running
+the Python bot, currently `kebogd`, only needs read access through ACL.
+
+If ownership is set only to `kebogd`, local Telegram Bot API can fail to save new uploaded files and
+return `Bad Request: wrong file_id or the file is temporarily unavailable` from `getFile`.
+If the host path is missing, uploads sent to the bot can fail with `FileNotFoundError` when aiogram
+tries to read the local Telegram Bot API file path.
 
 ## Fallback
 

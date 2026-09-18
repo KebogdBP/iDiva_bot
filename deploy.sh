@@ -42,6 +42,24 @@ ssh "${REMOTE}" "cd '${REMOTE_DIR}' && \
   pip install --upgrade pip wheel && \
   pip install -r requirements.txt"
 
+ssh "${REMOTE}" "if [ -d '${REMOTE_DIR}/telegram-bot-api-data' ]; then \
+  BOT_USER=\$(whoami); \
+  sudo mkdir -p /var/lib; \
+  sudo ln -sfn '${REMOTE_DIR}/telegram-bot-api-data' /var/lib/telegram-bot-api; \
+  sudo chown -R 101:101 '${REMOTE_DIR}/telegram-bot-api-data'; \
+  sudo find '${REMOTE_DIR}/telegram-bot-api-data' -type d -exec chmod 700 {} \\; ; \
+  sudo find '${REMOTE_DIR}/telegram-bot-api-data' -type f -exec chmod 600 {} \\; ; \
+  if command -v setfacl >/dev/null 2>&1; then \
+    sudo setfacl -R -m u:\${BOT_USER}:rX '${REMOTE_DIR}/telegram-bot-api-data'; \
+    sudo setfacl -R -m u:101:rwX '${REMOTE_DIR}/telegram-bot-api-data'; \
+    sudo setfacl -R -d -m u:\${BOT_USER}:rX '${REMOTE_DIR}/telegram-bot-api-data'; \
+    sudo setfacl -R -d -m u:101:rwX '${REMOTE_DIR}/telegram-bot-api-data'; \
+  else \
+    sudo find '${REMOTE_DIR}/telegram-bot-api-data' -type d -exec chmod 755 {} \\; ; \
+    sudo find '${REMOTE_DIR}/telegram-bot-api-data' -type f -exec chmod 644 {} \\; ; \
+  fi; \
+fi"
+
 ssh "${REMOTE}" "cat > /tmp/${SERVICE_NAME}.service <<'SERVICE'
 [Unit]
 Description=Telegram Media Downloader Bot
