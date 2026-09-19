@@ -18,6 +18,7 @@ class Settings:
     max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
+    ytdlp_use_aria2c: bool = True
     outbound_proxy_url: str | None = None
     public_base_url: str | None = None
     file_share_host: str = "0.0.0.0"
@@ -47,13 +48,20 @@ def _int_env(name: str, default: int, minimum: int = 1) -> int:
     return value
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw_value = os.getenv(name, "").strip().lower()
+    if not raw_value:
+        return default
+    return raw_value in {"1", "true", "yes", "y", "on"}
+
+
 def get_settings() -> Settings:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
     telegram_api_base_url = os.getenv("TELEGRAM_API_BASE_URL", "").strip() or None
-    no_plugins = os.getenv("YTDLP_NO_PLUGINS", "1").strip().lower() in {"1", "true", "yes", "y"}
+    no_plugins = _bool_env("YTDLP_NO_PLUGINS", True)
     if no_plugins:
         os.environ["YTDLP_NO_PLUGINS"] = "1"
 
@@ -67,6 +75,7 @@ def get_settings() -> Settings:
         max_playlist_items=_int_env("MAX_PLAYLIST_ITEMS", 10),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
+        ytdlp_use_aria2c=_bool_env("YTDLP_USE_ARIA2C", True),
         outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
         public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip() or None,
         file_share_host=os.getenv("FILE_SHARE_HOST", "0.0.0.0"),

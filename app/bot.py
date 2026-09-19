@@ -55,6 +55,7 @@ downloader = Downloader(
     gif_fps=settings.gif_fps,
     telegram_video_compatibility_mb=settings.telegram_video_preview_limit_mb,
     concurrent_fragments=settings.ytdlp_concurrent_fragments,
+    use_aria2c=settings.ytdlp_use_aria2c,
 )
 documents = DocumentService(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
 jobs = JobStore()

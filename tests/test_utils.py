@@ -8,6 +8,7 @@ from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
     DownloadCancelled,
     Downloader,
+    _base_opts,
     clean_single_video_url,
     extract_first_url,
     format_bytes_per_second,
@@ -467,6 +468,22 @@ def test_audio_download_keeps_original_best_audio_format(
     assert captured_opts["concurrent_fragment_downloads"] == 7
     assert "postprocessors" not in captured_opts
     assert result.path.exists()
+
+
+def test_base_opts_enables_aria2c_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.downloader.shutil.which", lambda name: "/usr/bin/aria2c" if name == "aria2c" else None)
+
+    opts = _base_opts(use_aria2c=True)
+
+    assert opts["external_downloader"] == "aria2c"
+
+
+def test_base_opts_skips_aria2c_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.downloader.shutil.which", lambda name: "/usr/bin/aria2c")
+
+    opts = _base_opts(use_aria2c=False)
+
+    assert "external_downloader" not in opts
 
 
 def test_import_media_file_copies_uploaded_audio(tmp_path: Path) -> None:

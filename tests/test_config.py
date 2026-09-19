@@ -17,6 +17,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("GIF_FPS", "10")
     monkeypatch.setenv("TELEGRAM_REQUEST_TIMEOUT_SECONDS", "240")
     monkeypatch.setenv("YTDLP_CONCURRENT_FRAGMENTS", "6")
+    monkeypatch.setenv("YTDLP_USE_ARIA2C", "1")
 
     settings = get_settings()
 
@@ -35,6 +36,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.download_cleanup_interval_seconds == 3600
     assert settings.telegram_request_timeout_seconds == 240
     assert settings.ytdlp_concurrent_fragments == 6
+    assert settings.ytdlp_use_aria2c is True
 
 
 def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:
@@ -72,3 +74,12 @@ def test_get_settings_rejects_non_positive_integer(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="GIF_FPS must be at least 1"):
         get_settings()
+
+
+def test_get_settings_can_disable_aria2c(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("YTDLP_USE_ARIA2C", "0")
+
+    settings = get_settings()
+
+    assert settings.ytdlp_use_aria2c is False
