@@ -39,7 +39,11 @@ settings = get_settings()
 telegram_proxy_url = None if settings.telegram_api_base_url else settings.outbound_proxy_url
 bot = Bot(
     settings.telegram_bot_token,
-    session=IPv4AiohttpSession(proxy=telegram_proxy_url, api_base_url=settings.telegram_api_base_url),
+    session=IPv4AiohttpSession(
+        proxy=telegram_proxy_url,
+        api_base_url=settings.telegram_api_base_url,
+        timeout=settings.telegram_request_timeout_seconds,
+    ),
 )
 dp = Dispatcher()
 downloader = Downloader(
@@ -50,6 +54,7 @@ downloader = Downloader(
     gif_width=settings.gif_width,
     gif_fps=settings.gif_fps,
     telegram_video_compatibility_mb=settings.telegram_video_preview_limit_mb,
+    concurrent_fragments=settings.ytdlp_concurrent_fragments,
 )
 documents = DocumentService(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
 jobs = JobStore()
@@ -265,6 +270,29 @@ def uploaded_media_summary(info: UploadedMediaInfo) -> str:
     return f"🎧 Аудио: {info.title}\n\nЧто сделать с файлом?"
 
 
+def direct_audio_keyboard(files: list) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(text=f"🎵 {i + 1}. {item.title[:40]}", callback_data=f"direct:{i}")]
+        for i, item in enumerate(files[:10])
+    ]
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def show_direct_audio_choices(message: Message, user_id: int, url: str, *, fallback: bool = False) -> bool:
+    files, title = await downloader.find_direct_audio(url)
+    if not files:
+        return False
+    pending_urls[user_id] = url
+    pending_direct_audio[user_id] = files
+    prefix = "Обычный разбор ссылки не подошел, но я нашел аудиофайлы на странице." if fallback else "Нашел аудиофайлы."
+    await message.answer(
+        f"{prefix}\nВсего: {len(files)}\nСтраница: {title}\nВыбери файл:",
+        reply_markup=direct_audio_keyboard(files),
+    )
+    return True
+
+
 @dp.message(Command("start", "help"))
 async def start(message: Message) -> None:
     await audit_message(message, "command_start")
@@ -327,7 +355,19 @@ async def handle_text(message: Message) -> None:
     except Exception as exc:
         logging.exception("Analyze failed")
         await audit_message(message, "url_analyze", status="error", detail={"url": url, "error": str(exc)})
-        await status.edit_text(f"Не смог разобрать ссылку: {exc}")
+        await status.edit_text("Не смог разобрать ссылку как видео/аудио. Проверяю MP3 на странице...")
+        try:
+            found_audio = await show_direct_audio_choices(message, message.from_user.id, url, fallback=True)
+            if found_audio:
+                await audit_message(message, "direct_audio_fallback", detail={"url": url, "result": "found"})
+                with suppress(TelegramBadRequest):
+                    await status.delete()
+                return
+            await audit_message(message, "direct_audio_fallback", status="error", detail={"url": url, "result": "not_found"})
+        except Exception as direct_exc:
+            logging.exception("Direct audio fallback failed")
+            await audit_message(message, "direct_audio_fallback", status="error", detail={"url": url, "error": str(direct_exc)})
+        await status.edit_text(f"Не смог разобрать ссылку и не нашел прямые MP3 на странице: {exc}")
 
 
 @dp.message(F.audio)
@@ -799,22 +839,15 @@ async def choose_direct_audio(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Ищу прямые аудиофайлы на странице...")
     await callback.answer()
     try:
-        files, title = await downloader.find_direct_audio(url)
-        if not files:
+        found_audio = await show_direct_audio_choices(callback.message, callback.from_user.id, url)
+        if not found_audio:
+            await audit_callback(callback, "direct_audio_search", status="error", detail={"url": url, "result": "not_found"})
             await callback.message.answer("Прямых MP3/M4A/OGG/WAV ссылок на странице не нашел.")
             return
-        pending_direct_audio[callback.from_user.id] = files
-        buttons = [
-            [InlineKeyboardButton(text=f"🎵 {i + 1}. {item.title[:40]}", callback_data=f"direct:{i}")]
-            for i, item in enumerate(files[:10])
-        ]
-        buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
-        await callback.message.answer(
-            f"Нашел аудиофайлы: {len(files)}\nСтраница: {title}\nВыбери файл:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+        await audit_callback(callback, "direct_audio_search", detail={"url": url, "result": "found"})
     except Exception as exc:
         logging.exception("Direct audio parse failed")
+        await audit_callback(callback, "direct_audio_search", status="error", detail={"url": url, "error": str(exc)})
         await callback.message.answer(f"Не получилось разобрать страницу: {exc}")
 
 

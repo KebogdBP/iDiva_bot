@@ -15,6 +15,8 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("GIF_MAX_SECONDS", "15")
     monkeypatch.setenv("GIF_WIDTH", "360")
     monkeypatch.setenv("GIF_FPS", "10")
+    monkeypatch.setenv("TELEGRAM_REQUEST_TIMEOUT_SECONDS", "240")
+    monkeypatch.setenv("YTDLP_CONCURRENT_FRAGMENTS", "6")
 
     settings = get_settings()
 
@@ -31,6 +33,8 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.gif_fps == 10
     assert settings.download_cleanup_age_hours == 24
     assert settings.download_cleanup_interval_seconds == 3600
+    assert settings.telegram_request_timeout_seconds == 240
+    assert settings.ytdlp_concurrent_fragments == 6
 
 
 def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:

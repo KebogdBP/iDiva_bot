@@ -21,6 +21,7 @@ TRAILING_URL_PUNCTUATION = ".,!?;:"
 VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128", "96", "64"}
 VALID_PLAYLIST_AUDIO_QUALITIES = {"320", "192", "128", "96", "64"}
+DEFAULT_CONCURRENT_FRAGMENTS = 4
 
 
 class DownloadCancelled(RuntimeError):
@@ -148,10 +149,11 @@ def make_progress_hook(
     return hook
 
 
-def _base_opts(proxy_url: str | None = None) -> dict:
+def _base_opts(proxy_url: str | None = None, concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS) -> dict:
     opts: dict = {
         "retries": 5,
         "fragment_retries": 5,
+        "concurrent_fragment_downloads": concurrent_fragments,
         "quiet": True,
         "no_warnings": True,
     }
@@ -176,6 +178,7 @@ class Downloader:
         gif_width: int = 480,
         gif_fps: int = 12,
         telegram_video_compatibility_mb: int | None = None,
+        concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
     ) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
@@ -184,6 +187,7 @@ class Downloader:
         self.gif_width = gif_width
         self.gif_fps = gif_fps
         self.telegram_video_compatibility_mb = telegram_video_compatibility_mb
+        self.concurrent_fragments = concurrent_fragments
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def analyze(self, url: str) -> MediaInfo:
@@ -313,7 +317,7 @@ class Downloader:
 
     def _video_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         return {
-            **_base_opts(self.proxy_url),
+            **_base_opts(self.proxy_url, self.concurrent_fragments),
             "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
             "format": self._video_format(quality),
             "merge_output_format": "mp4",
@@ -341,10 +345,11 @@ class Downloader:
     def _audio_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         if quality not in VALID_AUDIO_QUALITIES:
             raise ValueError(f"Unsupported audio quality: {quality}")
+        audio_format = "bestaudio/best" if quality == "original" else f"bestaudio[abr<={quality}]/bestaudio/best"
         opts = {
-            **_base_opts(self.proxy_url),
+            **_base_opts(self.proxy_url, self.concurrent_fragments),
             "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
-            "format": "bestaudio/best",
+            "format": audio_format,
             "noplaylist": True,
             "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
         }
@@ -357,7 +362,7 @@ class Downloader:
         return opts
 
     def _analyze_sync(self, url: str) -> MediaInfo:
-        opts = {**_base_opts(self.proxy_url), "extract_flat": "in_playlist", "noplaylist": False}
+        opts = {**_base_opts(self.proxy_url, self.concurrent_fragments), "extract_flat": "in_playlist", "noplaylist": False}
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
         entries = info.get("entries") if isinstance(info, dict) else None
@@ -748,9 +753,9 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             opts = {
-                **_base_opts(self.proxy_url),
+                **_base_opts(self.proxy_url, self.concurrent_fragments),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
-                "format": "bestaudio/best",
+                "format": f"bestaudio[abr<={quality}]/bestaudio/best",
                 "noplaylist": False,
                 "playlist_items": f"1-{limit}",
                 "ignoreerrors": True,
@@ -795,7 +800,7 @@ class Downloader:
                 "best[ext=mp4]/best"
             )
             opts = {
-                **_base_opts(self.proxy_url),
+                **_base_opts(self.proxy_url, self.concurrent_fragments),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
                 "format": fmt,
                 "merge_output_format": "mp4",

@@ -431,7 +431,41 @@ def test_audio_download_supports_compressed_mp3_quality(
 
     assert captured_opts["postprocessors"][0]["preferredcodec"] == "mp3"
     assert captured_opts["postprocessors"][0]["preferredquality"] == "96"
+    assert captured_opts["format"] == "bestaudio[abr<=96]/bestaudio/best"
+    assert captured_opts["concurrent_fragment_downloads"] == 4
     assert result.kind == "audio"
+    assert result.path.exists()
+
+
+def test_audio_download_keeps_original_best_audio_format(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            output = Path(captured_opts["outtmpl"].replace("%(title).120s", "Audio").replace("%(ext)s", "m4a"))
+            output.write_bytes(b"x" * 1024 * 1024)
+            return {"title": "Audio", "ext": "m4a"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2, concurrent_fragments=7)
+
+    result = downloader._download_audio_sync("https://example.com/audio", "original")
+
+    assert captured_opts["format"] == "bestaudio/best"
+    assert captured_opts["concurrent_fragment_downloads"] == 7
+    assert "postprocessors" not in captured_opts
     assert result.path.exists()
 
 

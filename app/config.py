@@ -30,6 +30,8 @@ class Settings:
     download_cleanup_age_hours: int = 24
     download_cleanup_interval_seconds: int = 3600
     audit_log_path: str = "logs/audit.jsonl"
+    telegram_request_timeout_seconds: int = 300
+    ytdlp_concurrent_fragments: int = 4
 
 
 def _int_env(name: str, default: int, minimum: int = 1) -> int:
@@ -77,4 +79,6 @@ def get_settings() -> Settings:
         download_cleanup_age_hours=_int_env("DOWNLOAD_CLEANUP_AGE_HOURS", 24),
         download_cleanup_interval_seconds=_int_env("DOWNLOAD_CLEANUP_INTERVAL_SECONDS", 3600),
         audit_log_path=os.getenv("AUDIT_LOG_PATH", "logs/audit.jsonl"),
+        telegram_request_timeout_seconds=_int_env("TELEGRAM_REQUEST_TIMEOUT_SECONDS", 300),
+        ytdlp_concurrent_fragments=_int_env("YTDLP_CONCURRENT_FRAGMENTS", 4),
     )

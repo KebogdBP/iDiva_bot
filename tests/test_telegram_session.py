@@ -16,7 +16,8 @@ def test_ipv4_session_accepts_proxy() -> None:
 
 
 def test_ipv4_session_accepts_local_api_base_url() -> None:
-    session = IPv4AiohttpSession(api_base_url="http://127.0.0.1:8081")
+    session = IPv4AiohttpSession(api_base_url="http://127.0.0.1:8081", timeout=240)
 
     assert session.api.is_local is True
     assert session.api.base == "http://127.0.0.1:8081/bot{token}/{method}"
+    assert session.timeout == 240
