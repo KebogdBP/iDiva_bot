@@ -293,7 +293,7 @@ async def show_direct_audio_choices(message: Message, user_id: int, url: str, *,
         return False
     pending_urls[user_id] = url
     pending_direct_audio[user_id] = files
-    prefix = "Обычный разбор ссылки не подошел, но я нашел аудиофайлы на странице." if fallback else "Нашел аудиофайлы."
+    prefix = "Обычный разбор ссылки не подошел, но я нашла аудиофайлы на странице." if fallback else "Нашла аудиофайлы."
     await message.answer(
         f"{prefix}\nВсего: {len(files)}\nСтраница: {title}\nВыбери файл:",
         reply_markup=direct_audio_keyboard(files),
@@ -353,7 +353,7 @@ async def handle_text(message: Message) -> None:
         return
 
     await audit_message(message, "url_received", detail={"url": url})
-    status = await message.answer("Анализирую ссылку...")
+    status = await message.answer("Приняла ссылку, проверяю, что внутри ⚡")
     if is_document_url(url):
         await handle_document_url(message, status, url)
         return
@@ -363,13 +363,13 @@ async def handle_text(message: Message) -> None:
         pending_urls[message.from_user.id] = url
         playlist_note = f"\nПлейлист: {info.entry_count or 'неизвестно'} элементов. MVP скачивает первые элементы с лимитом." if info.is_playlist else ""
         await status.edit_text(
-            f"Нашел: {info.title}\nДлительность: {format_time(info.duration)}{playlist_note}\n\nЧто скачать?",
+            f"Нашла: {info.title}\nДлительность: {format_time(info.duration)}{playlist_note}\n\nЧто скачать?",
             reply_markup=action_keyboard(info.is_playlist),
         )
     except Exception as exc:
         logging.exception("Analyze failed")
         await audit_message(message, "url_analyze", status="error", detail={"url": url, "error": str(exc)})
-        await status.edit_text("Не смог разобрать ссылку как видео/аудио. Проверяю MP3 на странице...")
+        await status.edit_text("Не смогла разобрать ссылку как видео/аудио. Проверяю MP3 на странице...")
         try:
             found_audio = await show_direct_audio_choices(message, message.from_user.id, url, fallback=True)
             if found_audio:
@@ -381,7 +381,7 @@ async def handle_text(message: Message) -> None:
         except Exception as direct_exc:
             logging.exception("Direct audio fallback failed")
             await audit_message(message, "direct_audio_fallback", status="error", detail={"url": url, "error": str(direct_exc)})
-        await status.edit_text(f"Не смог разобрать ссылку и не нашел прямые MP3 на странице: {exc}")
+        await status.edit_text(f"Не смогла разобрать ссылку и не нашла прямые MP3 на странице: {exc}")
 
 
 @dp.message(F.audio)
@@ -503,7 +503,7 @@ async def save_document(callback: CallbackQuery) -> None:
         await callback.message.edit_text("Документ потерялся. Пришли его еще раз.")
         await callback.answer()
         return
-    await callback.message.edit_text("Отправляю документ...")
+    await callback.message.edit_text("Документ готов. Загружаю в чат 📤")
     await callback.answer()
     result = DownloadResult(info.path, info.title, "document")
     delivered = await delivery.send_or_share_result(callback.message, result)
@@ -571,7 +571,7 @@ async def handle_document_step(message: Message, document_step: dict) -> None:
         jobs.start(user_id, JobKind.DOCUMENT, "PDF страницы")
         result = await documents.extract_pdf_pages(info.path, message.text or "")
         pending_document_steps.pop(user_id, None)
-        await finish_download_message(status, user_id, "Отправляю PDF...")
+        await finish_download_message(status, user_id, "PDF готов. Загружаю в чат 📤")
         delivered = await delivery.send_or_share_result(message, result)
         await audit_message(message, "document_extract_finished", detail={"title": info.title, "pages": message.text, "delivered": delivered})
         await answer_done_if_delivered(message, delivered)
@@ -590,7 +590,7 @@ async def save_uploaded_media(callback: CallbackQuery) -> None:
         await callback.message.edit_text("Файл потерялся. Пришли его еще раз.")
         await callback.answer()
         return
-    await callback.message.edit_text("Отправляю файл...")
+    await callback.message.edit_text("Файл готов. Загружаю в чат 📤")
     await callback.answer()
     result = DownloadResult(info.path, info.title, info.kind)
     delivered = await delivery.send_or_share_result(callback.message, result)
@@ -727,7 +727,7 @@ async def handle_uploaded_media_time(message: Message, media_step: dict) -> None
                 trim,
                 should_cancel=lambda: jobs.is_cancelled(user_id),
             )
-        await finish_download_message(status, user_id, "Отправляю файл...")
+        await finish_download_message(status, user_id, "Файл готов. Загружаю в чат 📤")
         delivered = await delivery.send_or_share_result(message, result)
         await audit_message(
             message,
@@ -836,10 +836,10 @@ async def handle_trim_time(message: Message, trim_state: dict) -> None:
     quality = trim_state["quality"]
     pending_trim.pop(message.from_user.id, None)
     if trim_state.get("output") == "gif":
-        status = await message.answer("Скачиваю фрагмент и создаю GIF...")
+        status = await message.answer("Начала обработку фрагмента. Я напишу, когда GIF будет готов 🔔")
         await run_gif_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
     else:
-        status = await message.answer("Скачиваю и обрезаю видео...")
+        status = await message.answer("Начала обработку видео. Я напишу, когда файл будет готов 🔔")
         await run_video_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
 
 
@@ -856,7 +856,7 @@ async def choose_direct_audio(callback: CallbackQuery) -> None:
         found_audio = await show_direct_audio_choices(callback.message, callback.from_user.id, url)
         if not found_audio:
             await audit_callback(callback, "direct_audio_search", status="error", detail={"url": url, "result": "not_found"})
-            await callback.message.answer("Прямых MP3/M4A/OGG/WAV ссылок на странице не нашел.")
+            await callback.message.answer("Прямых MP3/M4A/OGG/WAV ссылок на странице не нашла.")
             return
         await audit_callback(callback, "direct_audio_search", detail={"url": url, "result": "found"})
     except Exception as exc:
@@ -873,7 +873,7 @@ async def download_video(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     quality = callback.data.split(":", 1)[1]
-    await callback.message.edit_text("Скачиваю видео. Это может занять пару минут...")
+    await callback.message.edit_text("Начала загрузку. Я напишу, когда файл будет готов 🔔")
     await callback.answer()
     await run_video_download(callback.message, callback.message, callback.from_user.id, url, quality)
 
@@ -901,7 +901,7 @@ async def run_video_download(
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
             await message.answer("Задача отменена.")
             return
-        await finish_download_message(status_message, user_id, "Отправляю файл...")
+        await finish_download_message(status_message, user_id, "Файл готов. Загружаю в чат 📤")
         await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
@@ -941,7 +941,7 @@ async def run_gif_download(
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
             await message.answer("Задача отменена.")
             return
-        await finish_download_message(status_message, user_id, "Отправляю GIF...")
+        await finish_download_message(status_message, user_id, "GIF готов. Загружаю в чат 📤")
         await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
     except DownloadCancelled:
         await message.answer("Задача отменена.")
@@ -968,9 +968,9 @@ async def download_audio(callback: CallbackQuery) -> None:
     mode, quality = callback.data.split(":", 1)
     is_compression = mode == "audio_compress"
     await callback.message.edit_text(
-        "Скачиваю и сжимаю MP3. Это может занять пару минут..."
+        "Загрузка пошла. Можно не ждать у экрана, я вернусь с файлом ⚙️"
         if is_compression else
-        "Скачиваю аудио. Это может занять пару минут..."
+        "Начала загрузку. Я напишу, когда файл будет готов 🔔"
     )
     await callback.answer()
     result = None
@@ -988,7 +988,7 @@ async def download_audio(callback: CallbackQuery) -> None:
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
             await callback.message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Отправляю файл...")
+        await finish_download_message(callback.message, user_id, "Файл готов. Загружаю в чат 📤")
         await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
@@ -1015,7 +1015,7 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
         await callback.message.answer("Выбор устарел. Пришли ссылку еще раз.")
         await callback.answer()
         return
-    await callback.message.edit_text("Скачиваю аудиофайл...")
+    await callback.message.edit_text("Загрузка пошла. Можно не ждать у экрана, я вернусь с файлом ⚙️")
     await callback.answer()
     result = None
     user_id = callback.from_user.id
@@ -1031,7 +1031,7 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
             await callback.message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Отправляю файл...")
+        await finish_download_message(callback.message, user_id, "Файл готов. Загружаю в чат 📤")
         await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
     except DownloadCancelled:
         await callback.message.answer("Задача отменена.")
@@ -1057,7 +1057,7 @@ async def download_playlist_audio(callback: CallbackQuery) -> None:
         return
     _, raw_limit, quality = callback.data.split(":", 2)
     limit = min(int(raw_limit), settings.max_playlist_items)
-    await callback.message.edit_text(f"Скачиваю первые {limit} треков в MP3 {quality}...")
+    await callback.message.edit_text(f"Начала загрузку первых {limit} треков в MP3 {quality}. Я напишу, когда файлы будут готовы 🔔")
     await callback.answer()
     await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=True)
 
@@ -1071,7 +1071,7 @@ async def download_playlist_video(callback: CallbackQuery) -> None:
         return
     _, raw_limit, quality = callback.data.split(":", 2)
     limit = min(int(raw_limit), settings.max_playlist_items)
-    await callback.message.edit_text(f"Скачиваю первые {limit} видео в {quality}p...")
+    await callback.message.edit_text(f"Начала загрузку первых {limit} видео в {quality}p. Я напишу, когда файлы будут готовы 🔔")
     await callback.answer()
     await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=False)
 
@@ -1111,7 +1111,7 @@ async def run_playlist_download(
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
             await message.answer("Задача отменена.")
             return
-        await finish_download_message(status_message, user_id, f"Отправляю файлов: {len(results)}...")
+        await finish_download_message(status_message, user_id, f"Файлы готовы. Загружаю в чат: {len(results)} 📤")
         delivered_count = 0
         for result in results:
             if await delivery.send_or_share_result(message, result):
