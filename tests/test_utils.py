@@ -1,4 +1,5 @@
 import os
+import socket
 from pathlib import Path
 import time
 
@@ -173,6 +174,10 @@ def test_direct_audio_parser_finds_and_deduplicates_links(monkeypatch: pytest.Mo
         return FakeResponse()
 
     monkeypatch.setattr("app.audio_parser.requests.get", fake_get)
+    monkeypatch.setattr(
+        "app.security.socket.getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, None, None, None, ("93.184.216.34", 443))],
+    )
 
     files, title = find_direct_audio_links("https://example.com/page", proxy_url="http://127.0.0.1:10810")
 

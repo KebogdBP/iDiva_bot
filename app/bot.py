@@ -32,6 +32,7 @@ from .file_share import (
 from .jobs import JobKind, JobStatus, JobStore
 from .telegram_files import copy_local_bot_api_file
 from .telegram_session import IPv4AiohttpSession
+from .security import UnsafeUrlError, validate_public_url
 
 
 logging.basicConfig(level=logging.INFO)
@@ -56,9 +57,15 @@ downloader = Downloader(
     telegram_video_compatibility_mb=settings.telegram_video_preview_limit_mb,
     concurrent_fragments=settings.ytdlp_concurrent_fragments,
     use_aria2c=settings.ytdlp_use_aria2c,
+    allow_private_urls=settings.allow_private_urls,
 )
-documents = DocumentService(settings.download_dir, settings.max_file_mb, proxy_url=settings.outbound_proxy_url)
-jobs = JobStore()
+documents = DocumentService(
+    settings.download_dir,
+    settings.document_max_file_mb,
+    proxy_url=settings.outbound_proxy_url,
+    allow_private_urls=settings.allow_private_urls,
+)
+jobs = JobStore(max_concurrent_jobs=settings.max_concurrent_jobs)
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 delivery = DeliveryService(settings, shared_files)
 audit = AuditLogger(settings.audit_log_path)
@@ -337,6 +344,12 @@ async def handle_text(message: Message) -> None:
     url = extract_first_url(message.text or "")
     if not url:
         await message.answer("Пришли ссылку, и я попробую достать из нее видео или аудио.")
+        return
+    try:
+        validate_public_url(url, allow_private=settings.allow_private_urls)
+    except UnsafeUrlError as exc:
+        await audit_message(message, "url_rejected", status="error", detail={"url": url, "error": str(exc)})
+        await message.answer(f"Не могу открыть эту ссылку: {exc}")
         return
 
     await audit_message(message, "url_received", detail={"url": url})

@@ -14,6 +14,7 @@ import requests
 
 from .audio_parser import DirectAudioFile, find_direct_audio_links, make_requests_proxies
 from .jobs import ProgressSnapshot
+from .security import validate_public_url
 
 
 URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
@@ -186,6 +187,7 @@ class Downloader:
         telegram_video_compatibility_mb: int | None = None,
         concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
         use_aria2c: bool = True,
+        allow_private_urls: bool = False,
     ) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
@@ -196,6 +198,7 @@ class Downloader:
         self.telegram_video_compatibility_mb = telegram_video_compatibility_mb
         self.concurrent_fragments = concurrent_fragments
         self.use_aria2c = use_aria2c
+        self.allow_private_urls = allow_private_urls
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def analyze(self, url: str) -> MediaInfo:
@@ -240,7 +243,7 @@ class Downloader:
         return await asyncio.to_thread(self._convert_uploaded_video_to_gif_sync, input_path, trim, should_cancel)
 
     async def find_direct_audio(self, url: str) -> tuple[list[DirectAudioFile], str]:
-        return await asyncio.to_thread(find_direct_audio_links, url, self.proxy_url)
+        return await asyncio.to_thread(find_direct_audio_links, url, self.proxy_url, self.allow_private_urls)
 
     async def download_direct_audio(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_direct_audio_sync, file, on_progress, should_cancel)
@@ -370,6 +373,7 @@ class Downloader:
         return opts
 
     def _analyze_sync(self, url: str) -> MediaInfo:
+        validate_public_url(url, allow_private=self.allow_private_urls)
         opts = {
             **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
             "extract_flat": "in_playlist",
@@ -396,6 +400,7 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             clean_url = clean_single_video_url(url)
+            validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
@@ -432,6 +437,7 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             clean_url = clean_single_video_url(url)
+            validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
@@ -593,6 +599,7 @@ class Downloader:
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             clean_url = clean_single_video_url(url)
+            validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._audio_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
@@ -706,6 +713,7 @@ class Downloader:
         return DownloadResult(gif_path, gif_path.name, "gif")
 
     def _download_direct_audio_sync(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
+        validate_public_url(file.url, allow_private=self.allow_private_urls)
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
@@ -764,6 +772,7 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
+            validate_public_url(url, allow_private=self.allow_private_urls)
             opts = {
                 **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
@@ -805,6 +814,7 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
+            validate_public_url(url, allow_private=self.allow_private_urls)
             fmt = (
                 f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={quality}]+bestaudio/"

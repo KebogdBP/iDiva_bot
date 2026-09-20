@@ -13,6 +13,7 @@ class Settings:
     telegram_api_base_url: str | None = None
     download_dir: str = "downloads"
     max_file_mb: int = 1900
+    document_max_file_mb: int = 100
     telegram_upload_limit_mb: int = 49
     telegram_video_preview_limit_mb: int = 49
     max_playlist_items: int = 10
@@ -33,6 +34,8 @@ class Settings:
     audit_log_path: str = "logs/audit.jsonl"
     telegram_request_timeout_seconds: int = 300
     ytdlp_concurrent_fragments: int = 4
+    allow_private_urls: bool = False
+    max_concurrent_jobs: int = 2
 
 
 def _int_env(name: str, default: int, minimum: int = 1) -> int:
@@ -70,6 +73,7 @@ def get_settings() -> Settings:
         telegram_api_base_url=telegram_api_base_url,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=_int_env("MAX_FILE_MB", 1900),
+        document_max_file_mb=_int_env("DOCUMENT_MAX_FILE_MB", 100),
         telegram_upload_limit_mb=_int_env("TELEGRAM_UPLOAD_LIMIT_MB", 1900 if telegram_api_base_url else 49),
         telegram_video_preview_limit_mb=_int_env("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", 49),
         max_playlist_items=_int_env("MAX_PLAYLIST_ITEMS", 10),
@@ -90,4 +94,6 @@ def get_settings() -> Settings:
         audit_log_path=os.getenv("AUDIT_LOG_PATH", "logs/audit.jsonl"),
         telegram_request_timeout_seconds=_int_env("TELEGRAM_REQUEST_TIMEOUT_SECONDS", 300),
         ytdlp_concurrent_fragments=_int_env("YTDLP_CONCURRENT_FRAGMENTS", 4),
+        allow_private_urls=_bool_env("ALLOW_PRIVATE_URLS", False),
+        max_concurrent_jobs=_int_env("MAX_CONCURRENT_JOBS", 2),
     )

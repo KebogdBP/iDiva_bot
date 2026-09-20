@@ -6,6 +6,8 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from .security import UnsafeUrlError, validate_public_url
+
 
 @dataclass(frozen=True)
 class DirectAudioFile:
@@ -24,7 +26,12 @@ def make_requests_proxies(proxy_url: str | None) -> dict[str, str] | None:
     return {"http": proxy_url, "https": proxy_url}
 
 
-def find_direct_audio_links(url: str, proxy_url: str | None = None) -> tuple[list[DirectAudioFile], str]:
+def find_direct_audio_links(
+    url: str,
+    proxy_url: str | None = None,
+    allow_private_urls: bool = False,
+) -> tuple[list[DirectAudioFile], str]:
+    validate_public_url(url, allow_private=allow_private_urls)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": url,
@@ -53,6 +60,10 @@ def find_direct_audio_links(url: str, proxy_url: str | None = None) -> tuple[lis
 
     def add_link(raw_url: str) -> None:
         full_url = raw_url if raw_url.startswith("http") else urljoin(url, raw_url)
+        try:
+            validate_public_url(full_url, allow_private=allow_private_urls)
+        except UnsafeUrlError:
+            return
         key = full_url.split("?", 1)[0]
         if key not in seen:
             seen.add(key)

@@ -5,6 +5,7 @@ REMOTE="${REMOTE:-rpi}"
 APP_NAME="${APP_NAME:-media-downloader-bot}"
 REMOTE_DIR="${REMOTE_DIR:-/srv/apps/${APP_NAME}}"
 SERVICE_NAME="${SERVICE_NAME:-${APP_NAME}}"
+REMOTE_USER="${REMOTE_USER:-$(ssh "${REMOTE:-rpi}" "whoami")}"
 
 if ! command -v rsync >/dev/null 2>&1; then
   echo "rsync is required" >&2
@@ -16,7 +17,7 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
-ssh "${REMOTE}" "sudo install -d -o \$(whoami) -g \$(id -gn) -m 0755 '${REMOTE_DIR}'"
+ssh "${REMOTE}" "sudo install -d -o '${REMOTE_USER}' -g '${REMOTE_USER}' -m 0755 '${REMOTE_DIR}'"
 if ! ssh "${REMOTE}" "test -f '${REMOTE_DIR}/.env'"; then
   rsync -az .env "${REMOTE}:${REMOTE_DIR}/.env"
   ssh "${REMOTE}" "chmod 600 '${REMOTE_DIR}/.env'"
@@ -42,6 +43,10 @@ ssh "${REMOTE}" "cd '${REMOTE_DIR}' && \
   . .venv/bin/activate && \
   pip install --upgrade pip wheel && \
   pip install -r requirements.txt"
+
+ssh "${REMOTE}" "cd '${REMOTE_DIR}' && \
+  mkdir -p downloads shared_downloads logs && \
+  sudo chown -R '${REMOTE_USER}:${REMOTE_USER}' downloads shared_downloads logs .venv"
 
 ssh "${REMOTE}" "if [ -d '${REMOTE_DIR}/telegram-bot-api-data' ]; then \
   BOT_USER=\$(whoami); \
@@ -69,12 +74,21 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=${REMOTE_USER}
+Group=${REMOTE_USER}
 WorkingDirectory=${REMOTE_DIR}
 EnvironmentFile=${REMOTE_DIR}/.env
 ExecStart=${REMOTE_DIR}/.venv/bin/python -m app
 Restart=always
 RestartSec=5
 TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=${REMOTE_DIR}
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

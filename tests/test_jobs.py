@@ -14,6 +14,14 @@ def test_job_store_allows_one_running_job_per_user() -> None:
         jobs.start(1, JobKind.VIDEO, "video 720")
 
 
+def test_job_store_limits_global_running_jobs() -> None:
+    jobs = JobStore(max_concurrent_jobs=1)
+    jobs.start(1, JobKind.AUDIO, "audio")
+
+    with pytest.raises(RuntimeError, match="слишком много активных задач"):
+        jobs.start(2, JobKind.VIDEO, "video")
+
+
 def test_job_store_cancel_and_finish() -> None:
     jobs = JobStore()
     jobs.start(1, JobKind.AUDIO, "audio")

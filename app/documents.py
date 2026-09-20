@@ -10,6 +10,7 @@ from pypdf import PdfReader, PdfWriter
 
 from .audio_parser import make_requests_proxies
 from .downloader import DownloadResult, safe_name
+from .security import validate_public_url
 
 
 SUPPORTED_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".jpg", ".jpeg", ".png", ".webp"}
@@ -26,10 +27,17 @@ class DocumentInfo:
 
 
 class DocumentService:
-    def __init__(self, work_dir: str | Path, max_file_mb: int, proxy_url: str | None = None) -> None:
+    def __init__(
+        self,
+        work_dir: str | Path,
+        max_file_mb: int,
+        proxy_url: str | None = None,
+        allow_private_urls: bool = False,
+    ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.max_file_mb = max_file_mb
         self.proxy_url = proxy_url
+        self.allow_private_urls = allow_private_urls
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     async def import_local_file(self, source: Path, filename: str | None = None) -> DocumentInfo:
@@ -80,6 +88,7 @@ class DocumentService:
         return self.analyze(destination, destination.name)
 
     def _download_url_sync(self, url: str) -> DocumentInfo:
+        validate_public_url(url, allow_private=self.allow_private_urls)
         response = requests.get(
             url,
             stream=True,

@@ -38,8 +38,9 @@ class UserJob:
 
 
 class JobStore:
-    def __init__(self) -> None:
+    def __init__(self, max_concurrent_jobs: int | None = None) -> None:
         self._jobs: dict[int, UserJob] = {}
+        self.max_concurrent_jobs = max_concurrent_jobs
         self._lock = Lock()
 
     def start(self, user_id: int, kind: JobKind, label: str) -> UserJob:
@@ -47,6 +48,9 @@ class JobStore:
             existing = self._jobs.get(user_id)
             if existing and existing.status == JobStatus.RUNNING:
                 raise RuntimeError("У тебя уже есть активная загрузка. Дождись завершения или отправь /cancel.")
+            running_jobs = sum(1 for job in self._jobs.values() if job.status == JobStatus.RUNNING)
+            if self.max_concurrent_jobs is not None and running_jobs >= self.max_concurrent_jobs:
+                raise RuntimeError("Сейчас слишком много активных задач. Попробуй еще раз чуть позже.")
             job = UserJob(
                 user_id=user_id,
                 kind=kind,

@@ -5,6 +5,7 @@ import pytest
 def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081")
+    monkeypatch.setenv("DOCUMENT_MAX_FILE_MB", "80")
     monkeypatch.setenv("TELEGRAM_UPLOAD_LIMIT_MB", "45")
     monkeypatch.setenv("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", "40")
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://192.168.1.102:8088")
@@ -18,10 +19,13 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_REQUEST_TIMEOUT_SECONDS", "240")
     monkeypatch.setenv("YTDLP_CONCURRENT_FRAGMENTS", "6")
     monkeypatch.setenv("YTDLP_USE_ARIA2C", "1")
+    monkeypatch.setenv("ALLOW_PRIVATE_URLS", "1")
+    monkeypatch.setenv("MAX_CONCURRENT_JOBS", "3")
 
     settings = get_settings()
 
     assert settings.telegram_api_base_url == "http://127.0.0.1:8081"
+    assert settings.document_max_file_mb == 80
     assert settings.telegram_upload_limit_mb == 45
     assert settings.telegram_video_preview_limit_mb == 40
     assert settings.public_base_url == "http://192.168.1.102:8088"
@@ -37,6 +41,8 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.telegram_request_timeout_seconds == 240
     assert settings.ytdlp_concurrent_fragments == 6
     assert settings.ytdlp_use_aria2c is True
+    assert settings.allow_private_urls is True
+    assert settings.max_concurrent_jobs == 3
 
 
 def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:
