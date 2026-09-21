@@ -39,7 +39,10 @@ def test_job_store_describe() -> None:
     assert jobs.describe(1) == "Активных загрузок нет."
 
     jobs.start(1, JobKind.VIDEO, "video")
-    assert "Задача: video" in jobs.describe(1)
+    description = jobs.describe(1)
+    assert "Задача: video" in description
+    assert "▱▱▱▱▱ 0%" in description
+    assert "Скачивание: 0%" in description
 
 
 def test_job_store_progress_updates_description() -> None:

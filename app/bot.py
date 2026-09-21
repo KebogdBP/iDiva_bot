@@ -139,6 +139,7 @@ async def audit_callback(callback: CallbackQuery, action: str, *, status: str = 
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
+    await asyncio.sleep(2)
     last_text = ""
     while jobs.get(user_id):
         text = jobs.describe(user_id)
@@ -754,7 +755,7 @@ async def handle_uploaded_media_time(message: Message, media_step: dict) -> None
 @dp.callback_query(F.data == NEXT_ACTION_CALLBACK)
 async def next_action(callback: CallbackQuery) -> None:
     forget_user_state(callback.from_user.id)
-    await callback.message.edit_text("🔗 Бросай новую ссылку 🎬🎧")
+    await callback.message.edit_text("Бросай новую ссылку")
     await callback.answer()
 
 
