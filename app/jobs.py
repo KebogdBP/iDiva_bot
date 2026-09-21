@@ -57,7 +57,7 @@ class JobStore:
                 label=label,
                 status=JobStatus.RUNNING,
                 created_at=datetime.now(UTC),
-                progress=ProgressSnapshot(stage="Скачивание", percent=0),
+                progress=ProgressSnapshot(stage="В очереди"),
             )
             self._jobs[user_id] = job
             return job
@@ -96,23 +96,23 @@ class JobStore:
             return "Активных загрузок нет."
         age_seconds = int((datetime.now(UTC) - job.created_at).total_seconds())
         minutes, seconds = divmod(max(age_seconds, 0), 60)
-        lines = [f"Задача: {job.label}", f"Стадия: {job.progress.stage}"]
+        parts = [f"Задача: {job.label}", f"стадия: {job.progress.stage}"]
         if job.progress.percent is not None:
-            lines.append(f"{progress_bar(job.progress.percent)} {display_percent(job.progress.percent)}%")
+            parts.append(f"{progress_bar(job.progress.percent)} {display_percent(job.progress.percent)}%")
         if job.progress.speed:
-            lines.append(f"Скорость: {job.progress.speed}")
+            parts.append(f"скорость: {job.progress.speed}")
         if job.progress.eta:
-            lines.append(f"Осталось: {job.progress.eta}")
-        lines.append(f"В работе: {minutes:02d}:{seconds:02d}")
+            parts.append(f"осталось: {job.progress.eta}")
+        parts.append(f"в работе: {minutes:02d}:{seconds:02d}")
         if job.progress.percent is None:
-            return "\n".join(lines)
+            return ". ".join(parts) + "."
 
         summary_parts = [f"{job.progress.stage}: {display_percent(job.progress.percent)}%"]
         if job.progress.speed:
             summary_parts.append(job.progress.speed)
         if job.progress.eta:
             summary_parts.append(f"осталось {job.progress.eta}")
-        return "\n".join(lines + [" · ".join(summary_parts)])
+        return ". ".join(parts) + ".\n" + " · ".join(summary_parts)
 
 
 def progress_bar(percent: float, width: int = 5) -> str:
