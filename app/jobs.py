@@ -96,32 +96,12 @@ class JobStore:
             return "Активных загрузок нет."
         age_seconds = int((datetime.now(UTC) - job.created_at).total_seconds())
         minutes, seconds = divmod(max(age_seconds, 0), 60)
-        parts = [f"Задача: {job.label}", f"стадия: {job.progress.stage}"]
+        parts = [f"Активная задача: {job.label}", f"стадия: {job.progress.stage}"]
         if job.progress.percent is not None:
-            parts.append(f"{progress_bar(job.progress.percent)} {display_percent(job.progress.percent)}%")
+            parts.append(f"{job.progress.percent:.1f}%")
         if job.progress.speed:
             parts.append(f"скорость: {job.progress.speed}")
         if job.progress.eta:
             parts.append(f"осталось: {job.progress.eta}")
         parts.append(f"в работе: {minutes:02d}:{seconds:02d}")
-        if job.progress.percent is None:
-            return ". ".join(parts) + "."
-
-        summary_parts = [f"{job.progress.stage}: {display_percent(job.progress.percent)}%"]
-        if job.progress.speed:
-            summary_parts.append(job.progress.speed)
-        if job.progress.eta:
-            summary_parts.append(f"осталось {job.progress.eta}")
-        return ". ".join(parts) + ".\n" + " · ".join(summary_parts)
-
-
-def progress_bar(percent: float, width: int = 5) -> str:
-    bounded = max(0, min(100, percent))
-    filled = min(width, int(bounded / 100 * width))
-    if bounded > 0 and filled == 0:
-        filled = 1
-    return "▰" * filled + "▱" * (width - filled)
-
-
-def display_percent(percent: float) -> int:
-    return int(max(0, min(100, percent)) + 0.5)
+        return ". ".join(parts) + "."

@@ -22,7 +22,7 @@ def validate_public_url(url: str, *, allow_private: bool = False) -> str:
     try:
         addresses = {item[4][0] for item in socket.getaddrinfo(host, parsed.port or 443)}
     except socket.gaierror as exc:
-        raise UnsafeUrlError("Не смогла проверить адрес сайта.") from exc
+        raise UnsafeUrlError("Не смог проверить адрес сайта.") from exc
 
     for raw_address in addresses:
         ip = ipaddress.ip_address(raw_address)
