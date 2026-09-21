@@ -1,6 +1,16 @@
 import pytest
 
-from app.jobs import JobKind, JobStatus, JobStore, ProgressSnapshot
+from app.jobs import JobKind, JobStatus, JobStore, ProgressSnapshot, download_started_text
+
+
+def test_download_started_text_uses_progress_bar_and_notification() -> None:
+    text = download_started_text("Начала загрузку видео", "🎬")
+
+    assert text == (
+        "🎬 Начала загрузку видео\n"
+        "Скачивание: ▱▱▱▱▱ 0%\n"
+        "Я сообщу, когда файл будет готов 🔔"
+    )
 
 
 def test_job_store_allows_one_running_job_per_user() -> None:
@@ -39,7 +49,10 @@ def test_job_store_describe() -> None:
     assert jobs.describe(1) == "Активных загрузок нет."
 
     jobs.start(1, JobKind.VIDEO, "video")
-    assert "Активная задача: video" in jobs.describe(1)
+    description = jobs.describe(1)
+    assert "📥 video" in description
+    assert "▱▱▱▱▱ 0%" in description
+    assert "Я сообщу, когда файл будет готов 🔔" in description
 
 
 def test_job_store_progress_updates_description() -> None:
@@ -50,6 +63,7 @@ def test_job_store_progress_updates_description() -> None:
 
     description = jobs.describe(1)
     assert "Скачивание" in description
-    assert "42.5%" in description
+    assert "▰▰▱▱▱ 43%" in description
     assert "1.2 MB/s" in description
     assert "00:10" in description
+    assert "Я сообщу, когда файл будет готов 🔔" in description

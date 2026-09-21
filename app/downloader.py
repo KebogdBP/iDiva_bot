@@ -23,6 +23,23 @@ VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128", "96", "64"}
 VALID_PLAYLIST_AUDIO_QUALITIES = {"320", "192", "128", "96", "64"}
 DEFAULT_CONCURRENT_FRAGMENTS = 4
+KNOWN_MEDIA_HOSTS = {
+    "facebook.com",
+    "fb.watch",
+    "instagram.com",
+    "ok.ru",
+    "rutube.ru",
+    "soundcloud.com",
+    "tiktok.com",
+    "twitch.tv",
+    "twitter.com",
+    "vimeo.com",
+    "vk.com",
+    "vkvideo.ru",
+    "x.com",
+    "youtu.be",
+    "youtube.com",
+}
 
 
 class DownloadCancelled(RuntimeError):
@@ -76,6 +93,11 @@ def clean_single_video_url(url: str) -> str:
         if key not in {"list", "start_radio", "index"}
     ]
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+
+
+def is_known_media_platform_url(url: str) -> bool:
+    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return any(hostname == host or hostname.endswith(f".{host}") for host in KNOWN_MEDIA_HOSTS)
 
 
 def safe_name(value: str, fallback: str = "media") -> str:

@@ -14,12 +14,6 @@ def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
     ])
 
 
-def next_action_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔗 Бросай новую ссылку", callback_data=NEXT_ACTION_CALLBACK)],
-    ])
-
-
 class DeliveryService:
     def __init__(self, settings: Settings, shared_files: FileShareStore) -> None:
         self.settings = settings
@@ -77,7 +71,4 @@ class DeliveryService:
 
 async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
     if delivered:
-        await message.answer(
-            "✨👇",
-            reply_markup=next_action_keyboard(),
-        )
+        await message.answer("✨ Бросай новую ссылку")

@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
+from app.delivery import DeliveryService, answer_done_if_delivered
 from app.file_share import FileShareStore
 
 
@@ -57,7 +57,7 @@ def test_send_or_share_result_reports_failure_without_public_base_url(monkeypatc
         assert delivered is False
         assert any("Прямая ссылка не настроена" in answer for answer in message.answers)
         assert not any("Готово" in answer for answer in message.answers)
-        assert "✨👇" not in message.answers
+        assert "✨ Бросай новую ссылку" not in message.answers
         assert all(markup is None for markup in message.reply_markups)
 
     asyncio.run(run())
@@ -77,10 +77,8 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
 
         assert delivered is True
         assert message.audio_paths == [path]
-        assert "✨👇" in message.answers
-        keyboard = message.reply_markups[-1].inline_keyboard
-        assert keyboard[0][0].text == "🔗 Бросай новую ссылку"
-        assert keyboard[0][0].callback_data == NEXT_ACTION_CALLBACK
+        assert "✨ Бросай новую ссылку" in message.answers
+        assert message.reply_markups[-1] is None
 
     asyncio.run(run())
 

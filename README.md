@@ -45,7 +45,8 @@ Playlist:
 
 ## Local Run
 
-Requires Python 3.12 or 3.13 and FFmpeg.
+Requires Python 3.12 or 3.13, FFmpeg, and Deno 2.3 or newer. Deno is used by
+`yt-dlp` to solve the JavaScript checks required by YouTube.
 
 ```bash
 python3.12 -m venv .venv
@@ -65,6 +66,8 @@ PYTHONPATH=. pytest -q
 ## Server Run
 
 The deployment uses a systemd service named `media-downloader-bot`.
+The server must have `deno` available in `PATH`; `deploy.sh` checks this before
+updating the application.
 
 ```bash
 ./deploy.sh

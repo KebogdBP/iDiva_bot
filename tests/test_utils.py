@@ -14,6 +14,7 @@ from app.downloader import (
     extract_first_url,
     format_bytes_per_second,
     format_time,
+    is_known_media_platform_url,
     make_progress_hook,
     parse_time_input,
     safe_name,
@@ -29,6 +30,25 @@ def test_extract_first_url() -> None:
 def test_clean_single_video_url_removes_playlist_parameters() -> None:
     assert clean_single_video_url("https://youtube.com/watch?v=abc&list=xyz&index=2") == "https://youtube.com/watch?v=abc"
     assert clean_single_video_url("https://youtube.com/watch?list=xyz&v=abc") == "https://youtube.com/watch?v=abc"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=abc",
+        "https://youtu.be/abc",
+        "https://www.instagram.com/reel/abc/",
+        "https://m.vk.com/video1_2",
+        "https://rutube.ru/video/abc/",
+    ],
+)
+def test_known_media_platform_url(url: str) -> None:
+    assert is_known_media_platform_url(url)
+
+
+def test_known_media_platform_url_rejects_spoofed_and_generic_hosts() -> None:
+    assert not is_known_media_platform_url("https://youtube.com.evil.example/watch?v=abc")
+    assert not is_known_media_platform_url("https://example.com/music")
 
 
 def test_format_time() -> None:

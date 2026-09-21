@@ -19,6 +19,14 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+def download_started_text(action: str, icon: str = "📥") -> str:
+    return (
+        f"{icon} {action}\n"
+        "Скачивание: ▱▱▱▱▱ 0%\n"
+        "Я сообщу, когда файл будет готов 🔔"
+    )
+
+
 @dataclass(frozen=True)
 class ProgressSnapshot:
     stage: str
@@ -57,7 +65,7 @@ class JobStore:
                 label=label,
                 status=JobStatus.RUNNING,
                 created_at=datetime.now(UTC),
-                progress=ProgressSnapshot(stage="В очереди"),
+                progress=ProgressSnapshot(stage="Скачивание", percent=0),
             )
             self._jobs[user_id] = job
             return job
@@ -96,12 +104,35 @@ class JobStore:
             return "Активных загрузок нет."
         age_seconds = int((datetime.now(UTC) - job.created_at).total_seconds())
         minutes, seconds = divmod(max(age_seconds, 0), 60)
-        parts = [f"Активная задача: {job.label}", f"стадия: {job.progress.stage}"]
+        lines = [f"📥 {job.label}"]
         if job.progress.percent is not None:
-            parts.append(f"{job.progress.percent:.1f}%")
+            lines.append(
+                f"{job.progress.stage}: {progress_bar(job.progress.percent)} "
+                f"{display_percent(job.progress.percent)}%"
+            )
+        else:
+            lines.append(f"⚙️ {job.progress.stage}")
+        details = []
         if job.progress.speed:
-            parts.append(f"скорость: {job.progress.speed}")
+            details.append(f"⚡ {job.progress.speed}")
         if job.progress.eta:
-            parts.append(f"осталось: {job.progress.eta}")
-        parts.append(f"в работе: {minutes:02d}:{seconds:02d}")
-        return ". ".join(parts) + "."
+            details.append(f"⏳ Осталось: {job.progress.eta}")
+        if details:
+            lines.append(" · ".join(details))
+        lines.extend([
+            f"⏱ В работе: {minutes:02d}:{seconds:02d}",
+            "Я сообщу, когда файл будет готов 🔔",
+        ])
+        return "\n".join(lines)
+
+
+def progress_bar(percent: float, width: int = 5) -> str:
+    bounded = max(0, min(100, percent))
+    filled = min(width, int(bounded / 100 * width))
+    if bounded > 0 and filled == 0:
+        filled = 1
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def display_percent(percent: float) -> int:
+    return int(max(0, min(100, percent)) + 0.5)

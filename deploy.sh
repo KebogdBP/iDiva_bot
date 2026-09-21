@@ -17,6 +17,11 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
+if ! ssh "${REMOTE}" "command -v deno >/dev/null 2>&1"; then
+  echo "Deno 2.3+ is required on the server for YouTube downloads." >&2
+  exit 1
+fi
+
 ssh "${REMOTE}" "sudo install -d -o '${REMOTE_USER}' -g '${REMOTE_USER}' -m 0755 '${REMOTE_DIR}'"
 if ! ssh "${REMOTE}" "test -f '${REMOTE_DIR}/.env'"; then
   rsync -az .env "${REMOTE}:${REMOTE_DIR}/.env"
