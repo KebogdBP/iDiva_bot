@@ -77,7 +77,9 @@ def test_list_subtitle_tracks_requests_manual_and_automatic_tracks(
 
     tracks = downloader._list_subtitle_tracks_sync("https://youtube.com/watch?v=abc")
 
-    assert captured_opts["listsubtitles"] is True
+    assert captured_opts["writesubtitles"] is True
+    assert captured_opts["writeautomaticsub"] is True
+    assert "listsubtitles" not in captured_opts
     assert captured_opts["skip_download"] is True
     assert [track.language for track in tracks] == ["ru", "en"]
 
@@ -209,4 +211,3 @@ def test_format_comments_text_marks_replies_and_removes_null_bytes() -> None:
     assert "\x00" not in text
     assert "ответ на UC123" in text
     assert "лайков: 2" in text
-

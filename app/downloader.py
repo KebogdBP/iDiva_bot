@@ -502,7 +502,8 @@ class Downloader:
             **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
             "noplaylist": True,
             "skip_download": True,
-            "listsubtitles": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(clean_url, download=False)
