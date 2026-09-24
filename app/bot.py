@@ -16,12 +16,14 @@ from .downloader import (
     DownloadCancelled,
     DownloadResult,
     Downloader,
+    SubtitleTrack,
     TrimRequest,
     UploadedMediaInfo,
     cleanup_stale_downloads_loop,
     extract_first_url,
     format_time,
     is_known_media_platform_url,
+    is_youtube_url,
     parse_time_input,
 )
 from .file_share import (
@@ -30,7 +32,7 @@ from .file_share import (
     format_file_size,
     start_file_share_server,
 )
-from .jobs import JobKind, JobStatus, JobStore, download_started_text
+from .jobs import JobKind, JobStatus, JobStore, ProgressSnapshot, download_started_text
 from .telegram_files import copy_local_bot_api_file
 from .telegram_session import IPv4AiohttpSession
 from .security import UnsafeUrlError, validate_public_url
@@ -77,6 +79,7 @@ pending_documents: dict[int, DocumentInfo] = {}
 pending_document_steps: dict[int, dict] = {}
 pending_uploaded_media: dict[int, UploadedMediaInfo] = {}
 pending_uploaded_media_steps: dict[int, dict] = {}
+pending_subtitle_tracks: dict[int, list[SubtitleTrack]] = {}
 
 
 def forget_user_state(user_id: int) -> None:
@@ -85,6 +88,7 @@ def forget_user_state(user_id: int) -> None:
     pending_trim.pop(user_id, None)
     pending_document_steps.pop(user_id, None)
     pending_uploaded_media_steps.pop(user_id, None)
+    pending_subtitle_tracks.pop(user_id, None)
     old_document = pending_documents.pop(user_id, None)
     if old_document:
         documents.cleanup(old_document.path)
@@ -155,14 +159,22 @@ async def finish_download_message(message: Message, user_id: int, text: str) -> 
         await message.edit_text(text)
 
 
-def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
+def action_keyboard(
+    is_playlist: bool = False,
+    include_youtube_tools: bool = False,
+) -> InlineKeyboardMarkup:
     buttons = [
         [
             InlineKeyboardButton(text="🎬 Видео", callback_data="mode:video"),
             InlineKeyboardButton(text="🎧 Аудио", callback_data="mode:audio"),
         ],
-        [InlineKeyboardButton(text="🔎 Найти MP3 на странице", callback_data="mode:direct_audio")],
     ]
+    if include_youtube_tools and not is_playlist:
+        buttons.append([
+            InlineKeyboardButton(text="📝 Субтитры", callback_data="mode:subtitles"),
+            InlineKeyboardButton(text="💬 Комментарии", callback_data="mode:comments"),
+        ])
+    buttons.append([InlineKeyboardButton(text="🔎 Найти MP3 на странице", callback_data="mode:direct_audio")])
     if is_playlist:
         buttons.extend([
             [
@@ -177,6 +189,33 @@ def action_keyboard(is_playlist: bool = False) -> InlineKeyboardMarkup:
         ])
     buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def subtitle_tracks_keyboard(tracks: list[SubtitleTrack]) -> InlineKeyboardMarkup:
+    buttons = []
+    for index, track in enumerate(tracks):
+        source = "авто" if track.automatic else "авторские"
+        label = f"📝 {track.name} ({source})"[:64]
+        buttons.append([InlineKeyboardButton(text=label, callback_data=f"subtitle:{index}")])
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def comments_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔥 Популярные 100", callback_data="comments:top:100")],
+        [InlineKeyboardButton(text="🕒 Новые 100", callback_data="comments:new:100")],
+        [InlineKeyboardButton(text="📚 Все комментарии", callback_data="comments:all")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def comments_all_confirmation_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📚 Да, скачать все", callback_data="comments:all:confirm")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:comments")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
 
 
 def video_keyboard() -> InlineKeyboardMarkup:
@@ -365,7 +404,10 @@ async def handle_text(message: Message) -> None:
         playlist_note = f"\nПлейлист: {info.entry_count or 'неизвестно'} элементов. MVP скачивает первые элементы с лимитом." if info.is_playlist else ""
         await status.edit_text(
             f"Нашла: {info.title}\nДлительность: {format_time(info.duration)}{playlist_note}\n\nЧто скачать?",
-            reply_markup=action_keyboard(info.is_playlist),
+            reply_markup=action_keyboard(
+                info.is_playlist,
+                include_youtube_tools=is_youtube_url(url),
+            ),
         )
     except Exception as exc:
         logging.exception("Analyze failed")
@@ -781,6 +823,187 @@ async def choose_audio(callback: CallbackQuery) -> None:
 async def choose_audio_compression(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Выбери степень сжатия MP3:", reply_markup=audio_compress_keyboard())
     await callback.answer()
+
+
+@dp.callback_query(F.data == "mode:subtitles")
+async def choose_subtitles(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    url = pending_urls.get(user_id)
+    if not url or not is_youtube_url(url):
+        await callback.message.edit_text("Ссылка потерялась. Пришли YouTube-ссылку еще раз.")
+        await callback.answer()
+        return
+    await callback.answer()
+    await callback.message.edit_text("📝 Ищу доступные субтитры...")
+    try:
+        tracks = await downloader.list_subtitle_tracks(url)
+        if not tracks:
+            pending_subtitle_tracks.pop(user_id, None)
+            await audit_callback(callback, "subtitle_tracks", status="error", detail={"url": url, "count": 0})
+            await callback.message.edit_text("Субтитры для этого видео не нашла.")
+            return
+        pending_subtitle_tracks[user_id] = tracks
+        await audit_callback(callback, "subtitle_tracks", detail={"url": url, "count": len(tracks)})
+        await callback.message.edit_text(
+            "📝 Выбери язык субтитров:",
+            reply_markup=subtitle_tracks_keyboard(tracks),
+        )
+    except Exception as exc:
+        logging.exception("Subtitle discovery failed")
+        await audit_callback(callback, "subtitle_tracks", status="error", detail={"url": url, "error": str(exc)})
+        await callback.message.edit_text(
+            "Не смогла получить список субтитров. Возможно, YouTube временно их не отдает."
+        )
+
+
+@dp.callback_query(F.data.startswith("subtitle:"))
+async def download_subtitle(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    url = pending_urls.get(user_id)
+    tracks = pending_subtitle_tracks.get(user_id) or []
+    try:
+        index = int(callback.data.split(":", 1)[1])
+        track = tracks[index]
+    except (IndexError, TypeError, ValueError):
+        await callback.message.edit_text("Выбор устарел. Пришли YouTube-ссылку еще раз.")
+        await callback.answer()
+        return
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+
+    await callback.message.edit_text(download_started_text("Начала загрузку субтитров", "📝"))
+    await callback.answer()
+    result = None
+    status_task = None
+    try:
+        jobs.start(user_id, JobKind.SUBTITLES, f"субтитры {track.language}")
+        jobs.update_progress(user_id, ProgressSnapshot(stage="Получение субтитров"))
+        status_task = asyncio.create_task(update_status_message(callback.message, user_id))
+        result = await downloader.download_subtitle(
+            url,
+            track,
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        if jobs.is_cancelled(user_id):
+            await callback.message.answer("Задача отменена.")
+            return
+        await finish_download_message(callback.message, user_id, "Субтитры готовы. Загружаю в чат 📤")
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(
+            callback,
+            "subtitle_download",
+            detail={"url": url, "language": track.language, "automatic": track.automatic, "delivered": delivered},
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except DownloadCancelled:
+        await audit_callback(callback, "subtitle_download", status="cancelled", detail={"url": url})
+        await callback.message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Subtitle download failed")
+        await audit_callback(callback, "subtitle_download", status="error", detail={"url": url, "error": str(exc)})
+        await callback.message.answer("Не смогла скачать субтитры. Попробуй другой язык.")
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
+        jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
+
+
+@dp.callback_query(F.data == "mode:comments")
+async def choose_comments(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    if not url or not is_youtube_url(url):
+        await callback.message.edit_text("Ссылка потерялась. Пришли YouTube-ссылку еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text("💬 Какие комментарии собрать?", reply_markup=comments_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "comments:all")
+async def confirm_all_comments(callback: CallbackQuery) -> None:
+    await callback.message.edit_text(
+        "📚 Сбор всех комментариев может занять несколько минут, "
+        "особенно если под видео их много. Продолжить?",
+        reply_markup=comments_all_confirmation_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "comments:all:confirm")
+async def download_all_comments(callback: CallbackQuery) -> None:
+    await run_comments_export(callback, sort="top", limit=None)
+
+
+@dp.callback_query(F.data.startswith("comments:"))
+async def download_selected_comments(callback: CallbackQuery) -> None:
+    try:
+        _, sort, raw_limit = callback.data.split(":", 2)
+        limit = int(raw_limit)
+        if sort not in {"top", "new"} or limit != 100:
+            raise ValueError
+    except (AttributeError, ValueError):
+        await callback.message.edit_text("Выбор устарел. Пришли YouTube-ссылку еще раз.")
+        await callback.answer()
+        return
+    await run_comments_export(callback, sort=sort, limit=limit)
+
+
+async def run_comments_export(callback: CallbackQuery, sort: str, limit: int | None) -> None:
+    user_id = callback.from_user.id
+    url = pending_urls.get(user_id)
+    if not url or not is_youtube_url(url):
+        await callback.message.edit_text("Ссылка потерялась. Пришли YouTube-ссылку еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(download_started_text("Начала собирать комментарии", "💬"))
+    await callback.answer()
+    result = None
+    status_task = None
+    try:
+        label = "все комментарии" if limit is None else f"комментарии {limit}"
+        jobs.start(user_id, JobKind.COMMENTS, label)
+        jobs.update_progress(user_id, ProgressSnapshot(stage="Сбор комментариев"))
+        status_task = asyncio.create_task(update_status_message(callback.message, user_id))
+        result = await downloader.download_comments(
+            url,
+            sort,
+            limit,
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        if jobs.is_cancelled(user_id):
+            await callback.message.answer("Задача отменена.")
+            return
+        await finish_download_message(callback.message, user_id, "Комментарии готовы. Загружаю в чат 📤")
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(
+            callback,
+            "comments_download",
+            detail={"url": url, "sort": sort, "limit": limit, "delivered": delivered},
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except DownloadCancelled:
+        await audit_callback(callback, "comments_download", status="cancelled", detail={"url": url})
+        await callback.message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Comment export failed")
+        await audit_callback(callback, "comments_download", status="error", detail={"url": url, "error": str(exc)})
+        await callback.message.answer(
+            "Не смогла собрать комментарии. Возможно, они отключены или YouTube временно их не отдает."
+        )
+    finally:
+        if result is not None:
+            downloader.cleanup(result.path)
+        jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
 
 
 @dp.callback_query(F.data.startswith("video_quality:"))

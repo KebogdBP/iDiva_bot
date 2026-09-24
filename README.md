@@ -16,6 +16,8 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Trims videos by start and end time.
 - Converts trimmed video fragments to GIF.
 - Downloads limited playlist batches.
+- Downloads manual or automatically generated YouTube subtitles as VTT files.
+- Exports 100 popular, 100 newest, or all available YouTube comments to UTF-8 TXT.
 - Gives a direct download link when Telegram cannot accept a large file.
 - Uses FFmpeg for merging and audio conversion.
 
@@ -27,6 +29,8 @@ Bot analyzes URL
 Bot shows:
   Video
   Audio
+  Subtitles (YouTube)
+  Comments (YouTube)
   Find MP3 on page
 
 Video:
@@ -41,6 +45,12 @@ Audio:
 Playlist:
   first 3 / 5 / 10 audio files
   first 3 / 5 video files
+
+YouTube subtitles:
+  choose an available manual or automatic language
+
+YouTube comments:
+  100 popular / 100 newest / all available comments
 ```
 
 ## Local Run
@@ -86,6 +96,8 @@ sudo systemctl restart media-downloader-bot
 `MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_ITEMS` caps playlist batches so the Raspberry Pi stays responsive.
 `TELEGRAM_UPLOAD_LIMIT_MB` controls when the bot stops trying to upload through Telegram and gives a direct download link instead.
 `DOWNLOAD_CLEANUP_AGE_HOURS` controls when abandoned folders in `DOWNLOAD_DIR` are removed. The cleanup loop runs every `DOWNLOAD_CLEANUP_INTERVAL_SECONDS`.
+
+Collecting all comments may take several minutes for a popular YouTube video. The bot asks for confirmation before starting this operation and still applies the global concurrent-job limit.
 
 For files larger than the public Bot API limit, see [Large Telegram Uploads](docs/LARGE_TELEGRAM_UPLOADS.md).
 

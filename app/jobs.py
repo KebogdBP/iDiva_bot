@@ -12,6 +12,8 @@ class JobKind(StrEnum):
     PLAYLIST_VIDEO = "playlist_video"
     PLAYLIST_AUDIO = "playlist_audio"
     DOCUMENT = "document"
+    SUBTITLES = "subtitles"
+    COMMENTS = "comments"
 
 
 class JobStatus(StrEnum):

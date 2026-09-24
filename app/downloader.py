@@ -6,6 +6,7 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -23,6 +24,8 @@ VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128", "96", "64"}
 VALID_PLAYLIST_AUDIO_QUALITIES = {"320", "192", "128", "96", "64"}
 DEFAULT_CONCURRENT_FRAGMENTS = 4
+MAX_SUBTITLE_TRACKS = 20
+YOUTUBE_HOSTS = {"youtu.be", "youtube.com"}
 KNOWN_MEDIA_HOSTS = {
     "facebook.com",
     "fb.watch",
@@ -70,6 +73,13 @@ class UploadedMediaInfo:
 
 
 @dataclass(frozen=True)
+class SubtitleTrack:
+    language: str
+    name: str
+    automatic: bool
+
+
+@dataclass(frozen=True)
 class TrimRequest:
     start: int | None = None
     end: int | None = None
@@ -98,6 +108,66 @@ def clean_single_video_url(url: str) -> str:
 def is_known_media_platform_url(url: str) -> bool:
     hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
     return any(hostname == host or hostname.endswith(f".{host}") for host in KNOWN_MEDIA_HOSTS)
+
+
+def is_youtube_url(url: str) -> bool:
+    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return any(hostname == host or hostname.endswith(f".{host}") for host in YOUTUBE_HOSTS)
+
+
+def _subtitle_name(language: str, formats: list[dict]) -> str:
+    for item in formats:
+        name = str(item.get("name") or "").strip()
+        if name:
+            return name[:48]
+    return language
+
+
+def _subtitle_priority(track: SubtitleTrack) -> tuple[int, int, str]:
+    base_language = track.language.lower().split("-", 1)[0]
+    preferred = {"ru": 0, "en": 1, "uk": 2, "de": 3, "es": 4, "fr": 5}
+    return (1 if track.automatic else 0, preferred.get(base_language, 20), track.language)
+
+
+def select_subtitle_tracks(info: dict, limit: int = MAX_SUBTITLE_TRACKS) -> list[SubtitleTrack]:
+    tracks: list[SubtitleTrack] = []
+    manual_languages: set[str] = set()
+    for language, formats in (info.get("subtitles") or {}).items():
+        if language == "live_chat" or not formats:
+            continue
+        manual_languages.add(language)
+        tracks.append(SubtitleTrack(language, _subtitle_name(language, formats), False))
+    for language, formats in (info.get("automatic_captions") or {}).items():
+        if language == "live_chat" or language in manual_languages or not formats:
+            continue
+        tracks.append(SubtitleTrack(language, _subtitle_name(language, formats), True))
+    return sorted(tracks, key=_subtitle_priority)[:limit]
+
+
+def format_comments_text(title: str, url: str, comments: list[dict], sort: str) -> str:
+    sort_label = "популярные" if sort == "top" else "новые"
+    lines = [
+        f"Комментарии к видео: {title}",
+        f"Ссылка: {url}",
+        f"Сортировка: {sort_label}",
+        f"Количество: {len(comments)}",
+        "",
+    ]
+    for index, comment in enumerate(comments, 1):
+        author = str(comment.get("author") or "Без имени").replace("\x00", "")
+        text = str(comment.get("text") or "").replace("\x00", "").strip()
+        likes = int(comment.get("like_count") or 0)
+        timestamp = comment.get("timestamp")
+        published = ""
+        if isinstance(timestamp, (int, float)):
+            published = datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%d %H:%M UTC")
+        parent = comment.get("parent")
+        kind = f"ответ на {parent}" if parent and parent != "root" else "комментарий"
+        lines.append(f"{index}. {author} | {kind} | лайков: {likes}")
+        if published:
+            lines.append(f"дата: {published}")
+        lines.extend([text or "(без текста)", "", "---", ""])
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def safe_name(value: str, fallback: str = "media") -> str:
@@ -225,6 +295,21 @@ class Downloader:
 
     async def analyze(self, url: str) -> MediaInfo:
         return await asyncio.to_thread(self._analyze_sync, url)
+
+    async def list_subtitle_tracks(self, url: str) -> list[SubtitleTrack]:
+        return await asyncio.to_thread(self._list_subtitle_tracks_sync, url)
+
+    async def download_subtitle(self, url: str, track: SubtitleTrack, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._download_subtitle_sync, url, track, should_cancel)
+
+    async def download_comments(
+        self,
+        url: str,
+        sort: str,
+        limit: int | None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(self._download_comments_sync, url, sort, limit, should_cancel)
 
     async def download_video(
         self,
@@ -409,6 +494,108 @@ class Downloader:
         duration = info.get("duration")
         entry_count = len(entries) if entries else None
         return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist, entry_count=entry_count)
+
+    def _list_subtitle_tracks_sync(self, url: str) -> list[SubtitleTrack]:
+        clean_url = clean_single_video_url(url)
+        validate_public_url(clean_url, allow_private=self.allow_private_urls)
+        opts = {
+            **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
+            "noplaylist": True,
+            "skip_download": True,
+            "listsubtitles": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(clean_url, download=False)
+        return select_subtitle_tracks(info)
+
+    def _download_subtitle_sync(
+        self,
+        url: str,
+        track: SubtitleTrack,
+        should_cancel=None,
+    ) -> DownloadResult:
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        clean_url = clean_single_video_url(url)
+        validate_public_url(clean_url, allow_private=self.allow_private_urls)
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            opts = {
+                **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
+                "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
+                "noplaylist": True,
+                "skip_download": True,
+                "writesubtitles": not track.automatic,
+                "writeautomaticsub": track.automatic,
+                "subtitleslangs": [track.language],
+                "subtitlesformat": "vtt/best",
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=True)
+            if should_cancel and should_cancel():
+                raise DownloadCancelled("Загрузка отменена")
+            files = sorted(
+                (path for path in workdir.iterdir() if path.is_file()),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            )
+            if not files:
+                raise RuntimeError("Файл субтитров не был создан")
+            subtitle_path = files[0]
+            self.assert_sendable(subtitle_path)
+            title = str(info.get("title") or "Субтитры")
+            return DownloadResult(subtitle_path, f"{title} [{track.language}]", "document")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
+
+    def _download_comments_sync(
+        self,
+        url: str,
+        sort: str,
+        limit: int | None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        if sort not in {"top", "new"}:
+            raise ValueError("Unsupported comment sort")
+        if limit is not None and limit < 1:
+            raise ValueError("Comment limit must be positive")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        clean_url = clean_single_video_url(url)
+        validate_public_url(clean_url, allow_private=self.allow_private_urls)
+        workdir = self.download_dir / uuid.uuid4().hex
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            youtube_args = {"comment_sort": [sort]}
+            if limit is not None:
+                youtube_args["max_comments"] = [str(limit)]
+            opts = {
+                **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
+                "noplaylist": True,
+                "skip_download": True,
+                "getcomments": True,
+                "extractor_args": {"youtube": youtube_args},
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=False)
+            if should_cancel and should_cancel():
+                raise DownloadCancelled("Загрузка отменена")
+            comments = list(info.get("comments") or [])
+            if limit is not None:
+                comments = comments[:limit]
+            if not comments:
+                raise RuntimeError("Комментарии не найдены или отключены")
+            title = str(info.get("title") or "YouTube")
+            suffix = str(limit) if limit is not None else "all"
+            output_path = workdir / f"{safe_name(title, 'youtube')}-comments-{sort}-{suffix}.txt"
+            output_path.write_text(format_comments_text(title, clean_url, comments, sort), encoding="utf-8")
+            self.assert_sendable(output_path)
+            return DownloadResult(output_path, f"Комментарии — {title}", "document")
+        except Exception:
+            self.cleanup_workdir(workdir)
+            raise
 
     def _download_video_sync(
         self,
