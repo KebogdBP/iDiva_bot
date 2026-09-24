@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import re
 import shutil
@@ -168,6 +169,28 @@ def format_comments_text(title: str, url: str, comments: list[dict], sort: str) 
             lines.append(f"дата: {published}")
         lines.extend([text or "(без текста)", "", "---", ""])
     return "\n".join(lines).rstrip() + "\n"
+
+
+def format_subtitles_text(title: str, track: SubtitleTrack, payload: dict) -> str:
+    transcript: list[str] = []
+    for event in payload.get("events") or []:
+        segments = event.get("segs") or []
+        raw_text = "".join(str(segment.get("utf8") or "") for segment in segments)
+        for raw_line in raw_text.splitlines():
+            line = re.sub(r"\s+", " ", html.unescape(raw_line)).strip()
+            if line and (not transcript or line != transcript[-1]):
+                transcript.append(line)
+    if not transcript:
+        raise RuntimeError("Субтитры не содержат текста")
+    source = "автоматические" if track.automatic else "авторские"
+    return "\n".join([
+        f"Субтитры к видео: {title}",
+        f"Язык: {track.language}",
+        f"Источник: {source}",
+        "",
+        *transcript,
+        "",
+    ])
 
 
 def safe_name(value: str, fallback: str = "media") -> str:
@@ -530,7 +553,7 @@ class Downloader:
                 "writesubtitles": not track.automatic,
                 "writeautomaticsub": track.automatic,
                 "subtitleslangs": [track.language],
-                "subtitlesformat": "vtt/best",
+                "subtitlesformat": "json3",
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(clean_url, download=True)
@@ -544,9 +567,18 @@ class Downloader:
             if not files:
                 raise RuntimeError("Файл субтитров не был создан")
             subtitle_path = files[0]
-            self.assert_sendable(subtitle_path)
             title = str(info.get("title") or "Субтитры")
-            return DownloadResult(subtitle_path, f"{title} [{track.language}]", "document")
+            try:
+                payload = json.loads(subtitle_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("Не смогла преобразовать субтитры в TXT") from exc
+            output_path = workdir / (
+                f"{safe_name(title, 'youtube')}-subtitles-{safe_name(track.language, 'unknown')}.txt"
+            )
+            output_path.write_text(format_subtitles_text(title, track, payload), encoding="utf-8")
+            subtitle_path.unlink()
+            self.assert_sendable(output_path)
+            return DownloadResult(output_path, f"{title} [{track.language}]", "document")
         except Exception:
             self.cleanup_workdir(workdir)
             raise

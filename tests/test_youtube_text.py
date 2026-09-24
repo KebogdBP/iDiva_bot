@@ -6,6 +6,7 @@ from app.downloader import (
     Downloader,
     SubtitleTrack,
     format_comments_text,
+    format_subtitles_text,
     is_youtube_url,
     select_subtitle_tracks,
 )
@@ -112,8 +113,11 @@ def test_download_subtitle_uses_selected_source(
 
         def extract_info(self, url: str, download: bool):
             assert download is True
-            output = Path(captured_opts["outtmpl"]).parent / f"Video.{track.language}.vtt"
-            output.write_text("WEBVTT\n", encoding="utf-8")
+            output = Path(captured_opts["outtmpl"]).parent / f"Video.{track.language}.json3"
+            output.write_text(
+                '{"events":[{"segs":[{"utf8":"First line\\nSecond &amp; line"}]}]}',
+                encoding="utf-8",
+            )
             return {"title": "Video"}
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
@@ -124,8 +128,36 @@ def test_download_subtitle_uses_selected_source(
     assert captured_opts["writesubtitles"] is manual_enabled
     assert captured_opts["writeautomaticsub"] is automatic_enabled
     assert captured_opts["subtitleslangs"] == [track.language]
+    assert captured_opts["subtitlesformat"] == "json3"
     assert result.kind == "document"
-    assert result.path.suffix == ".vtt"
+    assert result.path.suffix == ".txt"
+    content = result.path.read_text(encoding="utf-8")
+    assert "First line" in content
+    assert "Second & line" in content
+
+
+def test_format_subtitles_text_adds_metadata_and_removes_duplicate_lines() -> None:
+    text = format_subtitles_text(
+        "Video",
+        SubtitleTrack("ru", "Russian", True),
+        {
+            "events": [
+                {"segs": [{"utf8": "  Первая   строка  \n"}]},
+                {"segs": [{"utf8": "Первая строка"}]},
+                {"segs": [{"utf8": "Вторая &amp; строка"}]},
+            ],
+        },
+    )
+
+    assert "Язык: ru" in text
+    assert "Источник: автоматические" in text
+    assert text.count("Первая строка") == 1
+    assert "Вторая & строка" in text
+
+
+def test_format_subtitles_text_rejects_empty_transcript() -> None:
+    with pytest.raises(RuntimeError, match="не содержат текста"):
+        format_subtitles_text("Video", SubtitleTrack("en", "English", False), {"events": []})
 
 
 def test_download_comments_applies_limit_and_exports_utf8_text(
@@ -169,6 +201,8 @@ def test_download_comments_applies_limit_and_exports_utf8_text(
     assert "Alice" in content
     assert "Bob" in content
     assert "Eve" not in content
+    assert result.path.suffix == ".txt"
+    assert result.kind == "document"
 
 
 def test_download_all_comments_does_not_set_ytdlp_limit(

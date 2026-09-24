@@ -171,8 +171,8 @@ def action_keyboard(
     ]
     if include_youtube_tools and not is_playlist:
         buttons.append([
-            InlineKeyboardButton(text="📝 Субтитры", callback_data="mode:subtitles"),
-            InlineKeyboardButton(text="💬 Комментарии", callback_data="mode:comments"),
+            InlineKeyboardButton(text="📝 Субтитры TXT", callback_data="mode:subtitles"),
+            InlineKeyboardButton(text="💬 Комментарии TXT", callback_data="mode:comments"),
         ])
     buttons.append([InlineKeyboardButton(text="🔎 Найти MP3 на странице", callback_data="mode:direct_audio")])
     if is_playlist:
@@ -889,7 +889,7 @@ async def download_subtitle(callback: CallbackQuery) -> None:
         if jobs.is_cancelled(user_id):
             await callback.message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Субтитры готовы. Загружаю в чат 📤")
+        await finish_download_message(callback.message, user_id, "TXT с субтитрами готов. Загружаю в чат 📤")
         delivered = await delivery.send_or_share_result(callback.message, result)
         await audit_callback(
             callback,
@@ -979,7 +979,7 @@ async def run_comments_export(callback: CallbackQuery, sort: str, limit: int | N
         if jobs.is_cancelled(user_id):
             await callback.message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Комментарии готовы. Загружаю в чат 📤")
+        await finish_download_message(callback.message, user_id, "TXT с комментариями готов. Загружаю в чат 📤")
         delivered = await delivery.send_or_share_result(callback.message, result)
         await audit_callback(
             callback,
