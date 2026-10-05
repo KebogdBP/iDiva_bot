@@ -27,6 +27,13 @@ VALID_PLAYLIST_AUDIO_QUALITIES = {"320", "192", "128", "96", "64"}
 DEFAULT_CONCURRENT_FRAGMENTS = 4
 MAX_SUBTITLE_TRACKS = 20
 YOUTUBE_HOSTS = {"youtu.be", "youtube.com"}
+AUDIO_UPLOAD_EXTENSIONS = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
+VIDEO_UPLOAD_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"}
+VIDEO_COMPRESSION_PROFILES = {
+    "720": {"height": 720, "crf": 26, "audio_bitrate": "128k"},
+    "480": {"height": 480, "crf": 28, "audio_bitrate": "96k"},
+    "360": {"height": 360, "crf": 30, "audio_bitrate": "64k"},
+}
 KNOWN_MEDIA_HOSTS = {
     "facebook.com",
     "fb.watch",
@@ -124,6 +131,20 @@ def is_explicit_playlist_url(url: str) -> bool:
     return bool(query.get("list")) and (
         parsed.path.rstrip("/") == "/playlist" or not query.get("v")
     )
+
+
+def uploaded_media_kind(filename: str | None, mime_type: str | None) -> str | None:
+    normalized_mime = (mime_type or "").lower().strip()
+    if normalized_mime.startswith("audio/"):
+        return "audio"
+    if normalized_mime.startswith("video/"):
+        return "video"
+    extension = Path(filename or "").suffix.lower()
+    if extension in AUDIO_UPLOAD_EXTENSIONS:
+        return "audio"
+    if extension in VIDEO_UPLOAD_EXTENSIONS:
+        return "video"
+    return None
 
 
 def _subtitle_name(language: str, formats: list[dict]) -> str:
@@ -378,6 +399,19 @@ class Downloader:
 
     async def trim_video_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._trim_uploaded_video_file_sync, input_path, trim, should_cancel)
+
+    async def compress_video_file(
+        self,
+        input_path: Path,
+        quality: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(
+            self._compress_video_file_sync,
+            input_path,
+            quality,
+            should_cancel,
+        )
 
     async def convert_video_file_to_gif(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._convert_uploaded_video_to_gif_sync, input_path, trim, should_cancel)
@@ -916,6 +950,59 @@ class Downloader:
             raise RuntimeError(f"Не удалось сжать аудио: {details}")
         self.assert_sendable(output_path)
         return DownloadResult(output_path, output_path.name, "audio")
+
+    def _compress_video_file_sync(
+        self,
+        input_path: Path,
+        quality: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        profile = VIDEO_COMPRESSION_PROFILES.get(quality)
+        if profile is None:
+            raise ValueError(f"Unsupported video compression quality: {quality}")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+        output_path = input_path.with_name(f"{input_path.stem}_compressed_{quality}p.mp4")
+        video_filter = f"scale=-2:min({profile['height']}\\,ih),setsar=1"
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            video_filter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            str(profile["crf"]),
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            str(profile["audio_bitrate"]),
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(output_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось сжать видео: {details}")
+        if should_cancel and should_cancel():
+            output_path.unlink(missing_ok=True)
+            raise DownloadCancelled("Загрузка отменена")
+        self.assert_sendable(output_path)
+        return DownloadResult(output_path, output_path.name, "video")
 
     def _trim_audio_file_sync(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         if trim.start is None or trim.end is None:

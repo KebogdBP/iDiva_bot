@@ -20,6 +20,7 @@ from app.downloader import (
     parse_time_input,
     safe_name,
     TrimRequest,
+    uploaded_media_kind,
 )
 
 
@@ -39,6 +40,24 @@ def test_explicit_youtube_playlist_url() -> None:
     assert not is_explicit_playlist_url("https://www.youtube.com/watch?v=abc&list=PL123")
     assert not is_explicit_playlist_url("https://youtube.com.evil.example/playlist?list=PL123")
     assert not is_explicit_playlist_url("https://example.com/playlist?list=PL123")
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime_type", "expected"),
+    [
+        ("voice.mp3", "application/octet-stream", "audio"),
+        ("movie.MP4", "application/octet-stream", "video"),
+        ("clip.bin", "video/mp4", "video"),
+        ("sound.bin", "audio/mpeg", "audio"),
+        ("document.pdf", "application/pdf", None),
+    ],
+)
+def test_uploaded_media_kind_uses_mime_and_extension(
+    filename: str,
+    mime_type: str,
+    expected: str | None,
+) -> None:
+    assert uploaded_media_kind(filename, mime_type) == expected
 
 
 @pytest.mark.parametrize(
@@ -581,6 +600,49 @@ def test_compress_audio_file_builds_ffmpeg_command(
     assert result.path.name == "source_mp3_96.mp3"
     assert cmd[cmd.index("-codec:a") + 1] == "libmp3lame"
     assert cmd[cmd.index("-b:a") + 1] == "96k"
+
+
+def test_compress_video_file_builds_compatible_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.mov"
+    source.write_bytes(b"video")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"compressed")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._compress_video_file_sync(source, "480")
+
+    cmd = captured_cmds[0]
+    assert result.kind == "video"
+    assert result.path.name == "source_compressed_480p.mp4"
+    assert cmd[cmd.index("-vf") + 1] == "scale=-2:min(480\\,ih),setsar=1"
+    assert cmd[cmd.index("-c:v") + 1] == "libx264"
+    assert cmd[cmd.index("-crf") + 1] == "28"
+    assert cmd[cmd.index("-pix_fmt") + 1] == "yuv420p"
+    assert cmd[cmd.index("-b:a") + 1] == "96k"
+    assert cmd[cmd.index("-movflags") + 1] == "+faststart"
+
+
+def test_compress_video_file_rejects_unknown_quality(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"video")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+
+    with pytest.raises(ValueError, match="Unsupported video compression quality"):
+        downloader._compress_video_file_sync(source, "1080")
 
 
 def test_trim_audio_file_builds_ffmpeg_command(

@@ -24,6 +24,7 @@ from .downloader import (
     is_explicit_playlist_url,
     is_youtube_url,
     parse_time_input,
+    uploaded_media_kind,
 )
 from .file_share import (
     FileShareStore,
@@ -305,6 +306,11 @@ def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
 def uploaded_video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
+        [
+            InlineKeyboardButton(text="🗜️ Сжать 720p", callback_data="media_video_compress:720"),
+            InlineKeyboardButton(text="🗜️ Сжать 480p", callback_data="media_video_compress:480"),
+        ],
+        [InlineKeyboardButton(text="🗜️ Сжать 360p", callback_data="media_video_compress:360")],
         [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data="media_video_trim")],
         [InlineKeyboardButton(text="🎞️ Сделать GIF", callback_data="media_video_gif")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
@@ -428,16 +434,20 @@ async def handle_video_upload(message: Message) -> None:
 @dp.message(F.document)
 async def handle_document_upload(message: Message) -> None:
     mime_type = (message.document.mime_type or "").lower()
+    media_kind = uploaded_media_kind(message.document.file_name, mime_type)
     await audit_message(
         message,
         "document_upload_received",
         detail={"file_name": message.document.file_name, "file_size": message.document.file_size, "mime_type": mime_type},
     )
-    if mime_type.startswith("audio/"):
-        await handle_uploaded_media(message, message.document, message.document.file_name or "audio")
-        return
-    if mime_type.startswith("video/"):
-        await handle_uploaded_media(message, message.document, message.document.file_name or "video", "video")
+    if media_kind:
+        fallback_name = "video.mp4" if media_kind == "video" else "audio.mp3"
+        await handle_uploaded_media(
+            message,
+            message.document,
+            message.document.file_name or fallback_name,
+            media_kind,
+        )
         return
     user_id = message.from_user.id
     forget_user_state(user_id)
@@ -656,6 +666,53 @@ async def compress_uploaded_audio(callback: CallbackQuery) -> None:
         logging.exception("Uploaded audio compression failed")
         await audit_callback(callback, "uploaded_audio_compress", status="error", detail={"title": info.title, "quality": quality, "error": str(exc)})
         await callback.message.answer(f"Не получилось сжать аудио: {exc}")
+    finally:
+        jobs.finish(user_id)
+
+
+@dp.callback_query(F.data.startswith("media_video_compress:"))
+async def compress_uploaded_video(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "video":
+        await callback.message.edit_text("Видеофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    quality = callback.data.split(":", 1)[1]
+    await callback.message.edit_text(f"Сжимаю видео до {quality}p...")
+    await callback.answer()
+    result = None
+    user_id = callback.from_user.id
+    try:
+        jobs.start(user_id, JobKind.VIDEO, f"сжатие видео {quality}p")
+        result = await downloader.compress_video_file(
+            info.path,
+            quality,
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(
+            callback,
+            "uploaded_video_compress",
+            detail={"title": info.title, "quality": quality, "delivered": delivered},
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except DownloadCancelled:
+        await audit_callback(
+            callback,
+            "uploaded_video_compress",
+            status="cancelled",
+            detail={"title": info.title, "quality": quality},
+        )
+        await callback.message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Uploaded video compression failed")
+        await audit_callback(
+            callback,
+            "uploaded_video_compress",
+            status="error",
+            detail={"title": info.title, "quality": quality, "error": str(exc)},
+        )
+        await callback.message.answer(f"Не получилось сжать видео: {exc}")
     finally:
         jobs.finish(user_id)
 
