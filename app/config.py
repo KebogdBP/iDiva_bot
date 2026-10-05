@@ -19,7 +19,7 @@ class Settings:
     max_playlist_items: int = 10
     default_audio_quality: str = "192"
     ytdlp_no_plugins: bool = True
-    ytdlp_use_aria2c: bool = True
+    ytdlp_use_aria2c: bool = False
     outbound_proxy_url: str | None = None
     public_base_url: str | None = None
     file_share_host: str = "0.0.0.0"
@@ -79,7 +79,7 @@ def get_settings() -> Settings:
         max_playlist_items=_int_env("MAX_PLAYLIST_ITEMS", 10),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),
         ytdlp_no_plugins=no_plugins,
-        ytdlp_use_aria2c=_bool_env("YTDLP_USE_ARIA2C", True),
+        ytdlp_use_aria2c=_bool_env("YTDLP_USE_ARIA2C", False),
         outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
         public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip() or None,
         file_share_host=os.getenv("FILE_SHARE_HOST", "0.0.0.0"),

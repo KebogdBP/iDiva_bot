@@ -293,6 +293,26 @@ def test_video_download_uses_quality_limited_format(
     assert result.path.exists()
 
 
+def test_480p_prefers_single_telegram_compatible_stream(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    video_format = downloader._video_format("480")
+
+    progressive = "best[ext=mp4][vcodec^=avc1][acodec!=none][height<=480]"
+    split_stream = "bestvideo[ext=mp4][vcodec^=avc1][height<=480]+bestaudio[ext=m4a]"
+    assert video_format.index(progressive) < video_format.index(split_stream)
+
+
+def test_720p_keeps_high_quality_split_stream_first(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    video_format = downloader._video_format("720")
+
+    assert video_format.startswith(
+        "bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a]"
+    )
+
+
 def test_video_download_cleans_workdir_on_ytdlp_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

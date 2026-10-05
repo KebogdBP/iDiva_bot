@@ -89,3 +89,12 @@ def test_get_settings_can_disable_aria2c(monkeypatch) -> None:
     settings = get_settings()
 
     assert settings.ytdlp_use_aria2c is False
+
+
+def test_get_settings_disables_aria2c_by_default(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.delenv("YTDLP_USE_ARIA2C", raising=False)
+
+    settings = get_settings()
+
+    assert settings.ytdlp_use_aria2c is False

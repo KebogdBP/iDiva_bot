@@ -19,6 +19,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Exports 100 popular, 100 newest, or all available YouTube comments to UTF-8 TXT.
 - Gives a direct download link when Telegram cannot accept a large file.
 - Uses FFmpeg for merging and audio conversion.
+- Uses the built-in `yt-dlp` downloader by default; `aria2c` remains optional for servers where benchmarks prove it is faster.
 
 ## MVP Dialog
 

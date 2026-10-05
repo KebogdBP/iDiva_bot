@@ -278,7 +278,7 @@ def make_progress_hook(
 def _base_opts(
     proxy_url: str | None = None,
     concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
-    use_aria2c: bool = True,
+    use_aria2c: bool = False,
 ) -> dict:
     opts: dict = {
         "retries": 5,
@@ -311,7 +311,7 @@ class Downloader:
         gif_fps: int = 12,
         telegram_video_compatibility_mb: int | None = None,
         concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
-        use_aria2c: bool = True,
+        use_aria2c: bool = False,
         allow_private_urls: bool = False,
     ) -> None:
         self.download_dir = Path(download_dir).resolve()
@@ -453,8 +453,16 @@ class Downloader:
             raise ValueError(f"Unsupported video quality: {quality}")
         height = quality if quality != "best" else None
         if height:
+            progressive = ""
+            if quality == "480":
+                progressive = (
+                    f"best[ext=mp4][vcodec^=avc1][acodec!=none][height<={height}]/"
+                    f"best[ext=mp4][acodec!=none][height<={height}]/"
+                    f"best[acodec!=none][height<={height}]/"
+                )
             return (
-                f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
+                progressive
+                + f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={height}]+bestaudio/"
                 f"best[ext=mp4][height<={height}]/best[height<={height}]/"
