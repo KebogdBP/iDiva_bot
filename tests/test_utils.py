@@ -14,6 +14,7 @@ from app.downloader import (
     extract_first_url,
     format_bytes_per_second,
     format_time,
+    is_explicit_playlist_url,
     is_known_media_platform_url,
     make_progress_hook,
     parse_time_input,
@@ -30,6 +31,14 @@ def test_extract_first_url() -> None:
 def test_clean_single_video_url_removes_playlist_parameters() -> None:
     assert clean_single_video_url("https://youtube.com/watch?v=abc&list=xyz&index=2") == "https://youtube.com/watch?v=abc"
     assert clean_single_video_url("https://youtube.com/watch?list=xyz&v=abc") == "https://youtube.com/watch?v=abc"
+
+
+def test_explicit_youtube_playlist_url() -> None:
+    assert is_explicit_playlist_url("https://www.youtube.com/playlist?list=PL123")
+    assert is_explicit_playlist_url("https://www.youtube.com/watch?list=PL123")
+    assert not is_explicit_playlist_url("https://www.youtube.com/watch?v=abc&list=PL123")
+    assert not is_explicit_playlist_url("https://youtube.com.evil.example/playlist?list=PL123")
+    assert not is_explicit_playlist_url("https://example.com/playlist?list=PL123")
 
 
 @pytest.mark.parametrize(

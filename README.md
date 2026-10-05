@@ -5,8 +5,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 ## Features
 
 - Accepts a URL in chat.
-- Analyzes media metadata.
-- Offers video or audio modes with inline buttons.
+- Shows video and audio actions immediately without waiting for a metadata request.
 - Downloads video as MP4.
 - Downloads audio as original format or MP3 320/192/128 kbps.
 - Compresses audio to MP3 128/96/64 kbps.

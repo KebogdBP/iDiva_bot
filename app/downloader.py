@@ -116,6 +116,16 @@ def is_youtube_url(url: str) -> bool:
     return any(hostname == host or hostname.endswith(f".{host}") for host in YOUTUBE_HOSTS)
 
 
+def is_explicit_playlist_url(url: str) -> bool:
+    if not is_youtube_url(url):
+        return False
+    parsed = urlsplit(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    return bool(query.get("list")) and (
+        parsed.path.rstrip("/") == "/playlist" or not query.get("v")
+    )
+
+
 def _subtitle_name(language: str, formats: list[dict]) -> str:
     for item in formats:
         name = str(item.get("name") or "").strip()

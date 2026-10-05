@@ -21,8 +21,7 @@ from .downloader import (
     UploadedMediaInfo,
     cleanup_stale_downloads_loop,
     extract_first_url,
-    format_time,
-    is_known_media_platform_url,
+    is_explicit_playlist_url,
     is_youtube_url,
     parse_time_input,
 )
@@ -393,44 +392,25 @@ async def handle_text(message: Message) -> None:
         return
 
     await audit_message(message, "url_received", detail={"url": url})
-    status = await message.answer("Приняла ссылку, проверяю, что внутри ⚡")
     if is_document_url(url):
+        status = await message.answer("📄 Проверяю документ...")
         await handle_document_url(message, status, url)
         return
 
-    try:
-        info = await downloader.analyze(url)
-        pending_urls[message.from_user.id] = url
-        playlist_note = f"\nПлейлист: {info.entry_count or 'неизвестно'} элементов. MVP скачивает первые элементы с лимитом." if info.is_playlist else ""
-        await status.edit_text(
-            f"Нашла: {info.title}\nДлительность: {format_time(info.duration)}{playlist_note}\n\nЧто скачать?",
-            reply_markup=action_keyboard(
-                info.is_playlist,
-                include_youtube_tools=is_youtube_url(url),
-            ),
-        )
-    except Exception as exc:
-        logging.exception("Analyze failed")
-        await audit_message(message, "url_analyze", status="error", detail={"url": url, "error": str(exc)})
-        if is_known_media_platform_url(url):
-            await status.edit_text(
-                "Не смогла получить медиа по этой ссылке. "
-                "Проверь, что оно открывается без ограничений, и попробуй еще раз."
-            )
-            return
-        await status.edit_text("Не смогла разобрать ссылку как видео/аудио. Проверяю MP3 на странице...")
-        try:
-            found_audio = await show_direct_audio_choices(message, message.from_user.id, url, fallback=True)
-            if found_audio:
-                await audit_message(message, "direct_audio_fallback", detail={"url": url, "result": "found"})
-                with suppress(TelegramBadRequest):
-                    await status.delete()
-                return
-            await audit_message(message, "direct_audio_fallback", status="error", detail={"url": url, "result": "not_found"})
-        except Exception as direct_exc:
-            logging.exception("Direct audio fallback failed")
-            await audit_message(message, "direct_audio_fallback", status="error", detail={"url": url, "error": str(direct_exc)})
-        await status.edit_text(f"Не смогла разобрать ссылку и не нашла прямые MP3 на странице: {exc}")
+    pending_urls[message.from_user.id] = url
+    is_playlist = is_explicit_playlist_url(url)
+    await audit_message(
+        message,
+        "url_menu_shown",
+        detail={"url": url, "is_playlist": is_playlist},
+    )
+    await message.answer(
+        "🔗 Что подготовить?",
+        reply_markup=action_keyboard(
+            is_playlist,
+            include_youtube_tools=is_youtube_url(url),
+        ),
+    )
 
 
 @dp.message(F.audio)
