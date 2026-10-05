@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
@@ -33,7 +34,7 @@ from .file_share import (
     start_file_share_server,
 )
 from .jobs import JobKind, JobStatus, JobStore, ProgressSnapshot, download_started_text
-from .telegram_files import copy_local_bot_api_file
+from .telegram_files import copy_local_bot_api_path
 from .telegram_session import IPv4AiohttpSession
 from .security import UnsafeUrlError, validate_public_url
 
@@ -100,7 +101,7 @@ def forget_user_state(user_id: int) -> None:
 def is_temporary_file_error(exc: Exception) -> bool:
     text = str(exc).lower()
     return (
-        isinstance(exc, TelegramNetworkError)
+        isinstance(exc, (TelegramNetworkError, FileNotFoundError))
         or "temporarily unavailable" in text
         or "wrong file_id" in text
         or "serverdisconnectederror" in text
@@ -108,9 +109,16 @@ def is_temporary_file_error(exc: Exception) -> bool:
 
 
 async def download_telegram_file_with_retry(telegram_file, destination) -> None:
-    if settings.telegram_api_base_url and copy_local_bot_api_file(settings.telegram_bot_token, telegram_file, destination):
-        logging.info("Telegram file copied from local Bot API storage")
-        return
+    async def copy_from_local_storage() -> bool:
+        if not settings.telegram_api_base_url:
+            return False
+        telegram_file_info = await bot.get_file(telegram_file.file_id)
+        file_path = telegram_file_info.file_path or ""
+        return copy_local_bot_api_path(
+            file_path,
+            destination,
+            root=Path(settings.telegram_local_storage_root),
+        )
 
     delays = [1, 2, 4, 8]
     last_error: Exception | None = None
@@ -118,18 +126,18 @@ async def download_telegram_file_with_retry(telegram_file, destination) -> None:
         if delay:
             await asyncio.sleep(delay)
         try:
+            if await copy_from_local_storage():
+                logging.info("Telegram file copied from local Bot API storage")
+                return
             await bot.download(telegram_file, destination=destination)
             return
-        except (TelegramBadRequest, TelegramNetworkError) as exc:
+        except (TelegramBadRequest, TelegramNetworkError, FileNotFoundError) as exc:
             last_error = exc
             if not is_temporary_file_error(exc):
                 raise
             if attempt > len(delays):
                 break
             logging.warning("Telegram file is not ready yet, retrying in %ss: %s", delay or delays[0], exc)
-    if settings.telegram_api_base_url and copy_local_bot_api_file(settings.telegram_bot_token, telegram_file, destination):
-        logging.info("Telegram file copied from local Bot API storage fallback")
-        return
     if last_error:
         raise last_error
 

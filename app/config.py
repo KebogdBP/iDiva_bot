@@ -11,6 +11,7 @@ load_dotenv()
 class Settings:
     telegram_bot_token: str
     telegram_api_base_url: str | None = None
+    telegram_local_storage_root: str = "/var/lib/telegram-bot-api"
     download_dir: str = "downloads"
     max_file_mb: int = 1900
     document_max_file_mb: int = 100
@@ -64,6 +65,10 @@ def get_settings() -> Settings:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
     telegram_api_base_url = os.getenv("TELEGRAM_API_BASE_URL", "").strip() or None
+    telegram_local_storage_root = (
+        os.getenv("TELEGRAM_LOCAL_STORAGE_ROOT", "").strip()
+        or "/var/lib/telegram-bot-api"
+    )
     no_plugins = _bool_env("YTDLP_NO_PLUGINS", True)
     if no_plugins:
         os.environ["YTDLP_NO_PLUGINS"] = "1"
@@ -71,6 +76,7 @@ def get_settings() -> Settings:
     return Settings(
         telegram_bot_token=token,
         telegram_api_base_url=telegram_api_base_url,
+        telegram_local_storage_root=telegram_local_storage_root,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
         max_file_mb=_int_env("MAX_FILE_MB", 1900),
         document_max_file_mb=_int_env("DOCUMENT_MAX_FILE_MB", 100),

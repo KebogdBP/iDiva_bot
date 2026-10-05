@@ -5,6 +5,7 @@ import pytest
 def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
     monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://127.0.0.1:8081")
+    monkeypatch.setenv("TELEGRAM_LOCAL_STORAGE_ROOT", "/srv/telegram-data")
     monkeypatch.setenv("DOCUMENT_MAX_FILE_MB", "80")
     monkeypatch.setenv("TELEGRAM_UPLOAD_LIMIT_MB", "45")
     monkeypatch.setenv("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", "40")
@@ -25,6 +26,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     settings = get_settings()
 
     assert settings.telegram_api_base_url == "http://127.0.0.1:8081"
+    assert settings.telegram_local_storage_root == "/srv/telegram-data"
     assert settings.document_max_file_mb == 80
     assert settings.telegram_upload_limit_mb == 45
     assert settings.telegram_video_preview_limit_mb == 40
