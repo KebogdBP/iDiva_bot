@@ -3,6 +3,9 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendVideo
+
 from app.config import Settings
 from app.delivery import (
     RETURN_TO_SOURCE_CALLBACK,
@@ -17,6 +20,7 @@ class FakeMessage:
         self.answers: list[str] = []
         self.audio_paths: list[Path] = []
         self.video_paths: list[Path] = []
+        self.video_options: list[dict] = []
         self.document_paths: list[Path] = []
         self.reply_markups = []
 
@@ -28,8 +32,9 @@ class FakeMessage:
         self.audio_paths.append(Path(file.path))
         self.answers.append(caption)
 
-    async def answer_video(self, file, caption: str) -> None:
+    async def answer_video(self, file, caption: str, **kwargs) -> None:
         self.video_paths.append(Path(file.path))
+        self.video_options.append(kwargs)
         self.answers.append(caption)
 
     async def answer_document(self, file, caption: str) -> None:
@@ -101,7 +106,7 @@ def test_done_message_can_offer_return_to_same_source() -> None:
     asyncio.run(run())
 
 
-def test_send_or_share_result_sends_large_video_as_document(tmp_path: Path) -> None:
+def test_send_or_share_result_sends_large_video_with_player(tmp_path: Path) -> None:
     async def run() -> None:
         service = make_delivery(tmp_path)
         service.settings = replace(
@@ -118,8 +123,33 @@ def test_send_or_share_result_sends_large_video_as_document(tmp_path: Path) -> N
         delivered = await service.send_or_share_result(message, result)
 
         assert delivered is True
-        assert message.document_paths == [path]
-        assert message.video_paths == []
+        assert message.video_paths == [path]
+        assert message.video_options == [{"supports_streaming": True}]
+        assert message.document_paths == []
         assert all("Ссылка будет доступна" not in answer for answer in message.answers)
+
+    asyncio.run(run())
+
+
+def test_send_or_share_result_falls_back_to_document_when_video_is_rejected(tmp_path: Path) -> None:
+    class RejectingVideoMessage(FakeMessage):
+        async def answer_video(self, file, caption: str, **kwargs) -> None:
+            raise TelegramBadRequest(
+                method=SendVideo(chat_id=1, video="rejected"),
+                message="Bad Request: VIDEO_CONTENT_TYPE_INVALID",
+            )
+
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        path = tmp_path / "unsupported.mp4"
+        path.write_bytes(b"x" * 1024)
+        message = RejectingVideoMessage()
+        result = SimpleNamespace(path=path, title="Unsupported", kind="video")
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.video_paths == []
+        assert message.document_paths == [path]
 
     asyncio.run(run())

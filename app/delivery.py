@@ -54,10 +54,14 @@ class DeliveryService:
 
         try:
             if result.kind == "video":
-                if size_mb > self.settings.telegram_video_preview_limit_mb:
+                try:
+                    await message.answer_video(
+                        FSInputFile(result.path),
+                        caption=result.title,
+                        supports_streaming=True,
+                    )
+                except TelegramBadRequest:
                     await message.answer_document(FSInputFile(result.path), caption=result.title)
-                else:
-                    await message.answer_video(FSInputFile(result.path), caption=result.title)
             elif result.kind == "gif":
                 await message.answer_animation(FSInputFile(result.path), caption=result.title)
             elif result.kind == "audio":
