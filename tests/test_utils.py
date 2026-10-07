@@ -543,6 +543,54 @@ def test_audio_download_keeps_original_best_audio_format(
     assert result.path.exists()
 
 
+def test_audio_download_trims_selected_quality(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_opts = {}
+    captured_trim = {}
+
+    class FakeYdl:
+        def __init__(self, opts):
+            captured_opts.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            output = Path(captured_opts["outtmpl"].replace("%(title).120s", "Audio").replace("%(ext)s", "mp3"))
+            output.write_bytes(b"full audio")
+            return {"title": "Audio", "ext": "mp3"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
+
+    def fake_trim(input_path: Path, trim: TrimRequest, should_cancel=None, bitrate_kbps="192"):
+        captured_trim["start"] = trim.start
+        captured_trim["end"] = trim.end
+        captured_trim["bitrate"] = bitrate_kbps
+        output = input_path.with_name(f"{input_path.stem}_trimmed.mp3")
+        output.write_bytes(b"trimmed audio")
+        return type("Result", (), {"path": output})()
+
+    monkeypatch.setattr(downloader, "_trim_audio_file_sync", fake_trim)
+
+    result = downloader._download_audio_sync(
+        "https://example.com/audio",
+        "128",
+        trim=TrimRequest(start=15, end=45),
+    )
+
+    assert captured_opts["postprocessors"][0]["preferredquality"] == "128"
+    assert captured_trim == {"start": 15, "end": 45, "bitrate": "128"}
+    assert result.path.name == "Audio_trimmed.mp3"
+    assert result.path.read_bytes() == b"trimmed audio"
+    assert not result.path.with_name("Audio.mp3").exists()
+
+
 def test_base_opts_enables_aria2c_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.downloader.shutil.which", lambda name: "/usr/bin/aria2c" if name == "aria2c" else None)
 
@@ -673,6 +721,7 @@ def test_trim_audio_file_builds_ffmpeg_command(
     assert result.path.name == "source_trimmed.mp3"
     assert cmd[cmd.index("-ss") + 1] == "10"
     assert cmd[cmd.index("-t") + 1] == "5"
+    assert cmd[cmd.index("-b:a") + 1] == "192k"
 
 
 def test_playlist_audio_uses_limit_and_quality(

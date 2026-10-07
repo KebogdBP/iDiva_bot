@@ -4,7 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.delivery import DeliveryService, answer_done_if_delivered
+from app.delivery import (
+    RETURN_TO_SOURCE_CALLBACK,
+    DeliveryService,
+    answer_done_if_delivered,
+)
 from app.file_share import FileShareStore
 
 
@@ -79,6 +83,20 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
         assert message.audio_paths == [path]
         assert "✨ Бросай новую ссылку" in message.answers
         assert message.reply_markups[-1] is None
+
+    asyncio.run(run())
+
+
+def test_done_message_can_offer_return_to_same_source() -> None:
+    async def run() -> None:
+        message = FakeMessage()
+
+        await answer_done_if_delivered(message, True, reuse_source=True)
+
+        assert message.answers == ["✨ Бросай новую ссылку"]
+        markup = message.reply_markups[-1]
+        assert markup.inline_keyboard[0][0].callback_data == RETURN_TO_SOURCE_CALLBACK
+        assert "этой ссылке" in markup.inline_keyboard[0][0].text
 
     asyncio.run(run())
 

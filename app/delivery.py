@@ -6,11 +6,18 @@ from .file_share import FileShareStore, build_download_url, file_size_mb, format
 
 
 NEXT_ACTION_CALLBACK = "next:send_link"
+RETURN_TO_SOURCE_CALLBACK = "source:return"
 
 
 def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⬇️ Скачать файл", url=url)],
+    ])
+
+
+def source_done_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Вернуться к этой ссылке", callback_data=RETURN_TO_SOURCE_CALLBACK)],
     ])
 
 
@@ -69,6 +76,14 @@ class DeliveryService:
             )
 
 
-async def answer_done_if_delivered(message: Message, delivered: bool) -> None:
+async def answer_done_if_delivered(
+    message: Message,
+    delivered: bool,
+    *,
+    reuse_source: bool = False,
+) -> None:
     if delivered:
-        await message.answer("✨ Бросай новую ссылку")
+        await message.answer(
+            "✨ Бросай новую ссылку",
+            reply_markup=source_done_keyboard() if reuse_source else None,
+        )

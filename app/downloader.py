@@ -385,8 +385,22 @@ class Downloader:
     ) -> DownloadResult:
         return await asyncio.to_thread(self._download_gif_sync, url, quality, trim, on_progress, should_cancel)
 
-    async def download_audio(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
-        return await asyncio.to_thread(self._download_audio_sync, url, quality, on_progress, should_cancel)
+    async def download_audio(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest | None = None,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(
+            self._download_audio_sync,
+            url,
+            quality,
+            trim,
+            on_progress,
+            should_cancel,
+        )
 
     async def import_media_file(self, source: Path, filename: str, kind: str) -> UploadedMediaInfo:
         return await asyncio.to_thread(self._import_media_file_sync, source, filename, kind)
@@ -888,7 +902,14 @@ class Downloader:
         input_path.unlink(missing_ok=True)
         return output_path
 
-    def _download_audio_sync(self, url: str, quality: str, on_progress=None, should_cancel=None) -> DownloadResult:
+    def _download_audio_sync(
+        self,
+        url: str,
+        quality: str,
+        trim: TrimRequest | None = None,
+        on_progress=None,
+        should_cancel=None,
+    ) -> DownloadResult:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
@@ -902,6 +923,16 @@ class Downloader:
                 raise RuntimeError("Аудиофайл не был создан")
             filename = files[0]
             self.assert_sendable(filename)
+            if trim is not None:
+                trim_bitrate = quality if quality != "original" else "192"
+                trimmed = self._trim_audio_file_sync(
+                    filename,
+                    trim,
+                    should_cancel,
+                    bitrate_kbps=trim_bitrate,
+                )
+                filename.unlink(missing_ok=True)
+                filename = trimmed.path
             return DownloadResult(filename, info.get("title", "audio"), "audio")
         except Exception:
             self.cleanup_workdir(workdir)
@@ -1004,11 +1035,19 @@ class Downloader:
         self.assert_sendable(output_path)
         return DownloadResult(output_path, output_path.name, "video")
 
-    def _trim_audio_file_sync(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
+    def _trim_audio_file_sync(
+        self,
+        input_path: Path,
+        trim: TrimRequest,
+        should_cancel=None,
+        bitrate_kbps: str = "192",
+    ) -> DownloadResult:
         if trim.start is None or trim.end is None:
             raise ValueError("Для обрезки аудио нужно указать начальное и конечное время")
         if trim.end <= trim.start:
             raise ValueError("Конечное время должно быть больше начального")
+        if bitrate_kbps not in {"64", "96", "128", "192", "320"}:
+            raise ValueError("Unsupported audio trim bitrate")
         if should_cancel and should_cancel():
             raise DownloadCancelled("Загрузка отменена")
         output_path = input_path.with_name(f"{input_path.stem}_trimmed.mp3")
@@ -1027,7 +1066,7 @@ class Downloader:
             "-codec:a",
             "libmp3lame",
             "-b:a",
-            "192k",
+            f"{bitrate_kbps}k",
             "-y",
             str(output_path),
         ]

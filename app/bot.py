@@ -11,7 +11,12 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .config import get_settings
 from .audit import AuditLogger
-from .delivery import NEXT_ACTION_CALLBACK, DeliveryService, answer_done_if_delivered
+from .delivery import (
+    NEXT_ACTION_CALLBACK,
+    RETURN_TO_SOURCE_CALLBACK,
+    DeliveryService,
+    answer_done_if_delivered,
+)
 from .documents import DocumentInfo, DocumentService, is_document_url
 from .downloader import (
     DownloadCancelled,
@@ -199,6 +204,13 @@ def action_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
+def action_keyboard_for_url(url: str) -> InlineKeyboardMarkup:
+    return action_keyboard(
+        is_explicit_playlist_url(url),
+        include_youtube_tools=is_youtube_url(url),
+    )
+
+
 def subtitle_tracks_keyboard(tracks: list[SubtitleTrack]) -> InlineKeyboardMarkup:
     buttons = []
     for index, track in enumerate(tracks):
@@ -236,6 +248,7 @@ def video_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="📺 720p", callback_data="video_quality:720"),
             InlineKeyboardButton(text="📱 480p", callback_data="video_quality:480"),
         ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:root")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -243,14 +256,15 @@ def video_keyboard() -> InlineKeyboardMarkup:
 def audio_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="💿 Оригинал", callback_data="audio:original"),
-            InlineKeyboardButton(text="🎵 MP3 320", callback_data="audio:320"),
+            InlineKeyboardButton(text="💿 Оригинал", callback_data="audio_quality:original"),
+            InlineKeyboardButton(text="🎵 MP3 320", callback_data="audio_quality:320"),
         ],
         [
-            InlineKeyboardButton(text="🎵 MP3 192", callback_data="audio:192"),
-            InlineKeyboardButton(text="🎵 MP3 128", callback_data="audio:128"),
+            InlineKeyboardButton(text="🎵 MP3 192", callback_data="audio_quality:192"),
+            InlineKeyboardButton(text="🎵 MP3 128", callback_data="audio_quality:128"),
         ],
         [InlineKeyboardButton(text="🗜️ Сжать MP3", callback_data="mode:audio_compress")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:root")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -258,10 +272,10 @@ def audio_keyboard() -> InlineKeyboardMarkup:
 def audio_compress_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="🗜️ 128 kbps", callback_data="audio_compress:128"),
-            InlineKeyboardButton(text="🗜️ 96 kbps", callback_data="audio_compress:96"),
+            InlineKeyboardButton(text="🗜️ 128 kbps", callback_data="audio_compress_quality:128"),
+            InlineKeyboardButton(text="🗜️ 96 kbps", callback_data="audio_compress_quality:96"),
         ],
-        [InlineKeyboardButton(text="🗜️ 64 kbps", callback_data="audio_compress:64")],
+        [InlineKeyboardButton(text="🗜️ 64 kbps", callback_data="audio_compress_quality:64")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:audio")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
@@ -272,6 +286,29 @@ def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"video_full:{quality}")],
         [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
         [InlineKeyboardButton(text="🎞️ Обрезать в GIF", callback_data=f"video_gif:{quality}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:video")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def audio_delivery_keyboard(quality: str, back_callback: str) -> InlineKeyboardMarkup:
+    back_mode = back_callback.split(":", 1)[1]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"audio_full:{quality}")],
+        [
+            InlineKeyboardButton(
+                text="✂️ Обрезать фрагмент",
+                callback_data=f"audio_trim:{quality}:{back_mode}",
+            )
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def trim_back_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="trim:back")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -420,10 +457,7 @@ async def handle_text(message: Message) -> None:
     )
     await message.answer(
         "🔗 Что подготовить?",
-        reply_markup=action_keyboard(
-            is_playlist,
-            include_youtube_tools=is_youtube_url(url),
-        ),
+        reply_markup=action_keyboard_for_url(url),
     )
 
 
@@ -852,6 +886,21 @@ async def next_action(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@dp.callback_query(F.data.in_({"mode:root", RETURN_TO_SOURCE_CALLBACK}))
+async def return_to_source(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    pending_trim.pop(callback.from_user.id, None)
+    await callback.message.edit_text(
+        "🔗 Что подготовить из этой ссылки?",
+        reply_markup=action_keyboard_for_url(url),
+    )
+    await callback.answer()
+
+
 @dp.callback_query(F.data == "mode:video")
 async def choose_video(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Выбери качество видео:", reply_markup=video_keyboard())
@@ -1058,6 +1107,22 @@ async def choose_video_delivery(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@dp.callback_query(
+    F.data.startswith("audio_quality:")
+    | F.data.startswith("audio_compress_quality:")
+    | F.data.startswith("audio:")
+    | F.data.startswith("audio_compress:")
+)
+async def choose_audio_delivery(callback: CallbackQuery) -> None:
+    mode, quality = callback.data.split(":", 1)
+    back_callback = "mode:audio_compress" if "compress" in mode else "mode:audio"
+    await callback.message.edit_text(
+        "Как скачать аудио?",
+        reply_markup=audio_delivery_keyboard(quality, back_callback),
+    )
+    await callback.answer()
+
+
 @dp.callback_query(F.data.startswith("video_trim:"))
 async def ask_trim_start(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
@@ -1067,7 +1132,34 @@ async def ask_trim_start(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start"}
-    await callback.message.edit_text("Введи начальное время фрагмента. Например: 1:05")
+    await callback.message.edit_text(
+        "Введи начальное время фрагмента. Например: 1:05",
+        reply_markup=trim_back_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("audio_trim:"))
+async def ask_audio_trim_start(callback: CallbackQuery) -> None:
+    parts = callback.data.split(":", 2)
+    quality = parts[1]
+    back_callback = f"mode:{parts[2]}" if len(parts) == 3 else "mode:audio"
+    url = pending_urls.get(callback.from_user.id)
+    if not url:
+        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
+        await callback.answer()
+        return
+    pending_trim[callback.from_user.id] = {
+        "url": url,
+        "quality": quality,
+        "step": "start",
+        "output": "audio",
+        "back_callback": back_callback,
+    }
+    await callback.message.edit_text(
+        "Введи начальное время аудио. Например: 1:05",
+        reply_markup=trim_back_keyboard(),
+    )
     await callback.answer()
 
 
@@ -1082,8 +1174,33 @@ async def ask_gif_start(callback: CallbackQuery) -> None:
     pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start", "output": "gif"}
     await callback.message.edit_text(
         f"Введи начальное время GIF. Например: 1:05\n"
-        f"Максимальная длина GIF: {settings.gif_max_seconds} сек."
+        f"Максимальная длина GIF: {settings.gif_max_seconds} сек.",
+        reply_markup=trim_back_keyboard(),
     )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "trim:back")
+async def return_from_trim(callback: CallbackQuery) -> None:
+    trim_state = pending_trim.pop(callback.from_user.id, None)
+    if not trim_state:
+        await callback.message.edit_text("Выбор устарел. Пришли ссылку еще раз.")
+        await callback.answer()
+        return
+    quality = trim_state["quality"]
+    if trim_state.get("output") == "audio":
+        await callback.message.edit_text(
+            "Как скачать аудио?",
+            reply_markup=audio_delivery_keyboard(
+                quality,
+                trim_state.get("back_callback", "mode:audio"),
+            ),
+        )
+    else:
+        await callback.message.edit_text(
+            "Как скачать видео?",
+            reply_markup=video_delivery_keyboard(quality),
+        )
     await callback.answer()
 
 
@@ -1097,7 +1214,10 @@ async def handle_trim_time(message: Message, trim_state: dict) -> None:
     if trim_state["step"] == "start":
         trim_state["start"] = value
         trim_state["step"] = "end"
-        await message.answer("Теперь введи конечное время. Например: 1:25")
+        await message.answer(
+            "Теперь введи конечное время. Например: 1:25",
+            reply_markup=trim_back_keyboard(),
+        )
         return
 
     start = int(trim_state["start"])
@@ -1113,6 +1233,16 @@ async def handle_trim_time(message: Message, trim_state: dict) -> None:
     if trim_state.get("output") == "gif":
         status = await message.answer(download_started_text("Начала загрузку и создание GIF", "🎬"))
         await run_gif_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
+    elif trim_state.get("output") == "audio":
+        status = await message.answer(download_started_text("Начала загрузку и обрезку аудио", "✂️"))
+        await run_audio_download(
+            message,
+            status,
+            message.from_user.id,
+            url,
+            quality,
+            TrimRequest(start=start, end=value),
+        )
     else:
         status = await message.answer(download_started_text("Начала загрузку и обрезку видео", "✂️"))
         await run_video_download(message, status, message.from_user.id, url, quality, TrimRequest(start=start, end=value))
@@ -1177,7 +1307,11 @@ async def run_video_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Файл готов. Загружаю в чат 📤")
-        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+        await answer_done_if_delivered(
+            message,
+            await delivery.send_or_share_result(message, result),
+            reuse_source=True,
+        )
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -1217,7 +1351,11 @@ async def run_gif_download(
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "GIF готов. Загружаю в чат 📤")
-        await answer_done_if_delivered(message, await delivery.send_or_share_result(message, result))
+        await answer_done_if_delivered(
+            message,
+            await delivery.send_or_share_result(message, result),
+            reuse_source=True,
+        )
     except DownloadCancelled:
         await message.answer("Задача отменена.")
     except Exception as exc:
@@ -1233,43 +1371,60 @@ async def run_gif_download(
                 await status_task
 
 
-@dp.callback_query(F.data.startswith("audio:") | F.data.startswith("audio_compress:"))
+@dp.callback_query(F.data.startswith("audio_full:"))
 async def download_audio(callback: CallbackQuery) -> None:
     url = pending_urls.get(callback.from_user.id)
     if not url:
         await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
         await callback.answer()
         return
-    mode, quality = callback.data.split(":", 1)
-    is_compression = mode == "audio_compress"
-    await callback.message.edit_text(
-        download_started_text("Начала загрузку и сжатие MP3", "🎧")
-        if is_compression else
-        download_started_text("Начала загрузку аудио", "🎧")
-    )
+    quality = callback.data.split(":", 1)[1]
+    await callback.message.edit_text(download_started_text("Начала загрузку аудио", "🎧"))
     await callback.answer()
+    await run_audio_download(
+        callback.message,
+        callback.message,
+        callback.from_user.id,
+        url,
+        quality,
+    )
+
+
+async def run_audio_download(
+    message: Message,
+    status_message: Message,
+    user_id: int,
+    url: str,
+    quality: str,
+    trim: TrimRequest | None = None,
+) -> None:
     result = None
-    user_id = callback.from_user.id
     status_task = None
     try:
-        jobs.start(user_id, JobKind.AUDIO, f"{'сжатие MP3' if is_compression else 'аудио'} {quality}")
-        status_task = asyncio.create_task(update_status_message(callback.message, user_id))
+        label = f"аудио {quality}" + (" фрагмент" if trim else "")
+        jobs.start(user_id, JobKind.AUDIO, label)
+        status_task = asyncio.create_task(update_status_message(status_message, user_id))
         result = await downloader.download_audio(
             url,
             quality,
+            trim=trim,
             on_progress=lambda progress: jobs.update_progress(user_id, progress),
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
-            await callback.message.answer("Задача отменена.")
+            await message.answer("Задача отменена.")
             return
-        await finish_download_message(callback.message, user_id, "Файл готов. Загружаю в чат 📤")
-        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
+        await finish_download_message(status_message, user_id, "Файл готов. Загружаю в чат 📤")
+        await answer_done_if_delivered(
+            message,
+            await delivery.send_or_share_result(message, result),
+            reuse_source=True,
+        )
     except DownloadCancelled:
-        await callback.message.answer("Задача отменена.")
+        await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Audio download failed")
-        await callback.message.answer(f"Не получилось скачать аудио: {exc}")
+        await message.answer(f"Не получилось скачать аудио: {exc}")
     finally:
         if result is not None:
             downloader.cleanup(result.path)
