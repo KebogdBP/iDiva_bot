@@ -128,9 +128,24 @@ def is_explicit_playlist_url(url: str) -> bool:
         return False
     parsed = urlsplit(url)
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    return bool(query.get("list")) and (
+    if bool(query.get("list")) and (
         parsed.path.rstrip("/") == "/playlist" or not query.get("v")
-    )
+    ):
+        return True
+    path_parts = [part for part in parsed.path.split("/") if part]
+    if not path_parts:
+        return False
+    return path_parts[0].startswith("@") or path_parts[0].lower() in {
+        "channel",
+        "c",
+        "user",
+        "feed",
+        "hashtag",
+    }
+
+
+def single_item_url(url: str) -> str:
+    return url if is_explicit_playlist_url(url) else clean_single_video_url(url)
 
 
 def uploaded_media_kind(filename: str | None, mime_type: str | None) -> str | None:
@@ -529,6 +544,8 @@ class Downloader:
             "format": self._video_format(quality),
             "merge_output_format": "mp4",
             "noplaylist": True,
+            "playlist_items": "1",
+            "playlistend": 1,
             "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
         }
 
@@ -558,6 +575,8 @@ class Downloader:
             "outtmpl": str(workdir / "%(title).120s.%(ext)s"),
             "format": audio_format,
             "noplaylist": True,
+            "playlist_items": "1",
+            "playlistend": 1,
             "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
         }
         if quality != "original":
@@ -707,7 +726,7 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
-            clean_url = clean_single_video_url(url)
+            clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -744,7 +763,7 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
-            clean_url = clean_single_video_url(url)
+            clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -913,7 +932,7 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
-            clean_url = clean_single_video_url(url)
+            clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._audio_download_opts(workdir, quality, on_progress, should_cancel)
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1195,22 +1214,16 @@ class Downloader:
         should_cancel=None,
     ) -> list[DownloadResult]:
         self._check_playlist_limit(limit)
-        if quality not in {"720", "480"}:
+        if quality not in VALID_VIDEO_QUALITIES:
             raise ValueError(f"Unsupported playlist video quality: {quality}")
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             validate_public_url(url, allow_private=self.allow_private_urls)
-            fmt = (
-                f"bestvideo[ext=mp4][height<={quality}]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={quality}]+bestaudio/"
-                f"best[ext=mp4][height<={quality}]/best[height<={quality}]/"
-                "best[ext=mp4]/best"
-            )
             opts = {
                 **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
                 "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
-                "format": fmt,
+                "format": self._video_format(quality),
                 "merge_output_format": "mp4",
                 "noplaylist": False,
                 "playlist_items": f"1-{limit}",

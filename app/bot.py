@@ -188,18 +188,6 @@ def action_keyboard(
             InlineKeyboardButton(text="💬 Комментарии TXT", callback_data="mode:comments"),
         ])
     buttons.append([InlineKeyboardButton(text="🔎 Найти MP3 на странице", callback_data="mode:direct_audio")])
-    if is_playlist:
-        buttons.extend([
-            [
-                InlineKeyboardButton(text="🎵 Первые 3 MP3", callback_data="playlist_audio:3:192"),
-                InlineKeyboardButton(text="🎵 Первые 5 MP3", callback_data="playlist_audio:5:192"),
-            ],
-            [InlineKeyboardButton(text="🎵 Первые 10 MP3", callback_data="playlist_audio:10:192")],
-            [
-                InlineKeyboardButton(text="🎬 Первые 3 видео 720p", callback_data="playlist_video:3:720"),
-                InlineKeyboardButton(text="🎬 Первые 5 видео 480p", callback_data="playlist_video:5:480"),
-            ],
-        ])
     buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -281,26 +269,75 @@ def audio_compress_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def video_delivery_keyboard(quality: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"video_full:{quality}")],
+def video_delivery_keyboard(quality: str, is_playlist: bool = False) -> InlineKeyboardMarkup:
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text="⬇️ Скачать одно видео" if is_playlist else "⬇️ Скачать полностью",
+                callback_data=f"video_full:{quality}",
+            )
+        ],
+    ]
+    if is_playlist:
+        buttons.append([
+            InlineKeyboardButton(
+                text="📚 Скачать плейлист",
+                callback_data=f"playlist_options:video:{quality}",
+            )
+        ])
+    buttons.extend([
         [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
         [InlineKeyboardButton(text="🎞️ Обрезать в GIF", callback_data=f"video_gif:{quality}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:video")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def audio_delivery_keyboard(quality: str, back_callback: str) -> InlineKeyboardMarkup:
+def audio_delivery_keyboard(
+    quality: str,
+    back_callback: str,
+    is_playlist: bool = False,
+) -> InlineKeyboardMarkup:
     back_mode = back_callback.split(":", 1)[1]
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"audio_full:{quality}")],
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text="⬇️ Скачать один файл" if is_playlist else "⬇️ Скачать полностью",
+                callback_data=f"audio_full:{quality}",
+            )
+        ],
+    ]
+    if is_playlist and quality != "original":
+        buttons.append([
+            InlineKeyboardButton(
+                text="📚 Скачать плейлист",
+                callback_data=f"playlist_options:audio:{quality}",
+            )
+        ])
+    buttons.extend([
         [
             InlineKeyboardButton(
                 text="✂️ Обрезать фрагмент",
                 callback_data=f"audio_trim:{quality}:{back_mode}",
             )
         ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def playlist_limit_keyboard(kind: str, quality: str) -> InlineKeyboardMarkup:
+    label = "MP3" if kind == "audio" else "видео"
+    callback_prefix = "playlist_audio" if kind == "audio" else "playlist_video"
+    back_callback = f"{kind}_quality:{quality}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=f"{label} · первые 3", callback_data=f"{callback_prefix}:3:{quality}"),
+            InlineKeyboardButton(text=f"{label} · первые 5", callback_data=f"{callback_prefix}:5:{quality}"),
+        ],
+        [InlineKeyboardButton(text=f"{label} · первые 10", callback_data=f"{callback_prefix}:10:{quality}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
@@ -1103,7 +1140,11 @@ async def run_comments_export(callback: CallbackQuery, sort: str, limit: int | N
 @dp.callback_query(F.data.startswith("video_quality:"))
 async def choose_video_delivery(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
-    await callback.message.edit_text("Как скачать видео?", reply_markup=video_delivery_keyboard(quality))
+    url = pending_urls.get(callback.from_user.id, "")
+    await callback.message.edit_text(
+        "Как скачать видео?",
+        reply_markup=video_delivery_keyboard(quality, is_explicit_playlist_url(url)),
+    )
     await callback.answer()
 
 
@@ -1116,9 +1157,24 @@ async def choose_video_delivery(callback: CallbackQuery) -> None:
 async def choose_audio_delivery(callback: CallbackQuery) -> None:
     mode, quality = callback.data.split(":", 1)
     back_callback = "mode:audio_compress" if "compress" in mode else "mode:audio"
+    url = pending_urls.get(callback.from_user.id, "")
     await callback.message.edit_text(
         "Как скачать аудио?",
-        reply_markup=audio_delivery_keyboard(quality, back_callback),
+        reply_markup=audio_delivery_keyboard(
+            quality,
+            back_callback,
+            is_explicit_playlist_url(url),
+        ),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("playlist_options:"))
+async def choose_playlist_limit(callback: CallbackQuery) -> None:
+    _, kind, quality = callback.data.split(":", 2)
+    await callback.message.edit_text(
+        "Сколько файлов скачать из плейлиста?",
+        reply_markup=playlist_limit_keyboard(kind, quality),
     )
     await callback.answer()
 
@@ -1194,12 +1250,16 @@ async def return_from_trim(callback: CallbackQuery) -> None:
             reply_markup=audio_delivery_keyboard(
                 quality,
                 trim_state.get("back_callback", "mode:audio"),
+                is_explicit_playlist_url(trim_state["url"]),
             ),
         )
     else:
         await callback.message.edit_text(
             "Как скачать видео?",
-            reply_markup=video_delivery_keyboard(quality),
+            reply_markup=video_delivery_keyboard(
+                quality,
+                is_explicit_playlist_url(trim_state["url"]),
+            ),
         )
     await callback.answer()
 

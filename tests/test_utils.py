@@ -19,6 +19,7 @@ from app.downloader import (
     make_progress_hook,
     parse_time_input,
     safe_name,
+    single_item_url,
     TrimRequest,
     uploaded_media_kind,
 )
@@ -40,6 +41,28 @@ def test_explicit_youtube_playlist_url() -> None:
     assert not is_explicit_playlist_url("https://www.youtube.com/watch?v=abc&list=PL123")
     assert not is_explicit_playlist_url("https://youtube.com.evil.example/playlist?list=PL123")
     assert not is_explicit_playlist_url("https://example.com/playlist?list=PL123")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/@creator",
+        "https://m.youtube.com/@creator?ra=m",
+        "https://www.youtube.com/channel/UC123/videos",
+        "https://www.youtube.com/c/creator/videos",
+        "https://www.youtube.com/user/creator",
+    ],
+)
+def test_youtube_channel_is_treated_as_playlist(url: str) -> None:
+    assert is_explicit_playlist_url(url)
+
+
+def test_single_item_url_preserves_collection_and_cleans_video_url() -> None:
+    collection = "https://m.youtube.com/@creator?ra=m"
+    video = "https://youtube.com/watch?v=abc&list=PL123&index=4"
+
+    assert single_item_url(collection) == collection
+    assert single_item_url(video) == "https://youtube.com/watch?v=abc"
 
 
 @pytest.mark.parametrize(
@@ -308,6 +331,8 @@ def test_video_download_uses_quality_limited_format(
     assert "[height<=720]" in captured_opts["format"]
     assert "best[ext=mp4]/best" in captured_opts["format"]
     assert captured_opts["noplaylist"] is True
+    assert captured_opts["playlist_items"] == "1"
+    assert captured_opts["playlistend"] == 1
     assert captured_opts["proxy"] == "http://127.0.0.1:10810"
     assert result.path.exists()
 
@@ -507,6 +532,8 @@ def test_audio_download_supports_compressed_mp3_quality(
     assert captured_opts["postprocessors"][0]["preferredquality"] == "96"
     assert captured_opts["format"] == "bestaudio[abr<=96]/bestaudio/best"
     assert captured_opts["concurrent_fragment_downloads"] == 4
+    assert captured_opts["playlist_items"] == "1"
+    assert captured_opts["playlistend"] == 1
     assert result.kind == "audio"
     assert result.path.exists()
 
@@ -800,7 +827,7 @@ def test_playlist_rejects_invalid_limits_and_quality(tmp_path: Path) -> None:
         downloader._download_playlist_audio_sync("https://example.com/list", 1, "original")
 
     with pytest.raises(ValueError, match="Unsupported playlist video quality"):
-        downloader._download_playlist_video_sync("https://example.com/list", 1, "1080")
+        downloader._download_playlist_video_sync("https://example.com/list", 1, "360")
 
 
 def test_trim_video_file_builds_ffmpeg_command(
