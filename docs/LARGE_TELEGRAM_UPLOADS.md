@@ -55,6 +55,11 @@ docker run -d \
   ragnarok22/telegram-bot-api-docker
 ```
 
+On the production VPS, `idiva-telegram-api.service` supervises this container through
+`docker wait`. If the container exits or is stopped directly through Docker, systemd starts
+it again after five seconds. The `idiva-bot.service` unit requires this supervisor so the bot
+does not start before its local Telegram API.
+
 Then check:
 
 ```bash
