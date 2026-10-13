@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 from app.documents import DocumentService, is_document_url, parse_page_ranges
@@ -51,3 +52,25 @@ def test_is_document_url() -> None:
     assert is_document_url("https://example.com/file.pdf")
     assert is_document_url("https://example.com/image.png?token=1")
     assert not is_document_url("https://youtube.com/watch?v=1")
+
+
+def test_document_service_analyzes_image_dimensions(tmp_path: Path) -> None:
+    source = tmp_path / "source.png"
+    Image.new("RGBA", (320, 180), (20, 40, 60, 128)).save(source)
+    service = DocumentService(tmp_path / "documents", max_file_mb=10)
+
+    info = service._import_local_file_sync(source, "source.png")
+
+    assert info.kind == "image"
+    assert info.image_width == 320
+    assert info.image_height == 180
+    assert info.image_format == "PNG"
+
+
+def test_document_service_rejects_fake_image(tmp_path: Path) -> None:
+    source = tmp_path / "fake.png"
+    source.write_bytes(b"not an image")
+    service = DocumentService(tmp_path / "documents", max_file_mb=10)
+
+    with pytest.raises(ValueError, match="исправное изображение"):
+        service._import_local_file_sync(source, "fake.png")

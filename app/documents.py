@@ -10,10 +10,11 @@ from pypdf import PdfReader, PdfWriter
 
 from .audio_parser import make_requests_proxies
 from .downloader import DownloadResult, safe_name
+from .images import SUPPORTED_IMAGE_EXTENSIONS, inspect_image
 from .security import validate_public_url
 
 
-SUPPORTED_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".jpg", ".jpeg", ".png", ".webp"}
+SUPPORTED_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt"} | SUPPORTED_IMAGE_EXTENSIONS
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,9 @@ class DocumentInfo:
     kind: str
     size_bytes: int
     page_count: int | None = None
+    image_width: int | None = None
+    image_height: int | None = None
+    image_format: str | None = None
 
 
 class DocumentService:
@@ -57,6 +61,7 @@ class DocumentService:
             raise RuntimeError(f"Файл слишком большой. Лимит: {self.max_file_mb} MB.")
         kind = self.document_kind(extension)
         page_count = self.pdf_page_count(path) if kind == "pdf" else None
+        image_metadata = inspect_image(path) if kind == "image" else None
         return DocumentInfo(
             path=path,
             title=title or path.name,
@@ -64,6 +69,9 @@ class DocumentService:
             kind=kind,
             size_bytes=path.stat().st_size,
             page_count=page_count,
+            image_width=image_metadata.width if image_metadata else None,
+            image_height=image_metadata.height if image_metadata else None,
+            image_format=image_metadata.format if image_metadata else None,
         )
 
     def cleanup(self, path: Path) -> None:
@@ -146,6 +154,9 @@ class DocumentService:
             "image/jpeg": ".jpg",
             "image/png": ".png",
             "image/webp": ".webp",
+            "image/bmp": ".bmp",
+            "image/gif": ".gif",
+            "image/tiff": ".tiff",
         }.get(mime_type, "")
 
     def _filename_from_url(self, url: str, extension: str) -> str:
@@ -170,7 +181,7 @@ class DocumentService:
             return "docx"
         if extension == ".txt":
             return "text"
-        if extension in {".jpg", ".jpeg", ".png", ".webp"}:
+        if extension in SUPPORTED_IMAGE_EXTENSIONS:
             return "image"
         return "document"
 

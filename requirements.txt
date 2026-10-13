@@ -6,3 +6,4 @@ yt-dlp[default]==2026.8.19
 requests==2.34.2
 beautifulsoup4==4.12.3
 pypdf==6.19.0
+Pillow==12.3.0

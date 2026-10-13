@@ -12,6 +12,7 @@ class JobKind(StrEnum):
     PLAYLIST_VIDEO = "playlist_video"
     PLAYLIST_AUDIO = "playlist_audio"
     DOCUMENT = "document"
+    IMAGE = "image"
     SUBTITLES = "subtitles"
     COMMENTS = "comments"
 

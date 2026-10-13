@@ -10,6 +10,8 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Downloads audio as original format or MP3 320/192/128 kbps.
 - Compresses audio to MP3 128/96/64 kbps.
 - Accepts uploaded audio and video files for trimming, video-to-GIF conversion, and compression.
+- Accepts static JPEG, PNG, WebP, BMP, GIF, and TIFF images.
+- Converts images to PNG, JPEG, or WebP and offers light, balanced, or strong compression.
 - Finds direct MP3/M4A/OGG/WAV links on regular web pages.
 - Shows active job status with `/status`.
 - Lets a user request cancellation with `/cancel`.
@@ -52,6 +54,10 @@ YouTube subtitles:
 
 YouTube comments:
   100 popular / 100 newest / all available comments
+
+Image:
+  save unchanged / convert to PNG, JPEG, or WebP
+  light (2560 px) / balanced (1920 px) / strong (1280 px) compression
 ```
 
 ## Local Run

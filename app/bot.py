@@ -39,6 +39,7 @@ from .file_share import (
     start_file_share_server,
 )
 from .jobs import JobKind, JobStatus, JobStore, ProgressSnapshot, download_started_text
+from .images import ImageService, SUPPORTED_IMAGE_EXTENSIONS
 from .telegram_files import copy_local_bot_api_path
 from .telegram_session import IPv4AiohttpSession
 from .security import UnsafeUrlError, validate_public_url
@@ -74,6 +75,7 @@ documents = DocumentService(
     proxy_url=settings.outbound_proxy_url,
     allow_private_urls=settings.allow_private_urls,
 )
+images = ImageService(settings.document_max_file_mb)
 jobs = JobStore(max_concurrent_jobs=settings.max_concurrent_jobs)
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 delivery = DeliveryService(settings, shared_files)
@@ -351,6 +353,8 @@ def trim_back_keyboard() -> InlineKeyboardMarkup:
 
 
 def document_keyboard(info: DocumentInfo) -> InlineKeyboardMarkup:
+    if info.kind == "image":
+        return image_action_keyboard()
     buttons = [
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="doc:save")],
     ]
@@ -363,13 +367,52 @@ def document_keyboard(info: DocumentInfo) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
+def image_action_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🗜️ Сжать", callback_data="image:compress_menu"),
+            InlineKeyboardButton(text="🔄 Конвертировать", callback_data="image:convert_menu"),
+        ],
+        [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="doc:save")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def image_conversion_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🟦 PNG", callback_data="image:convert:png"),
+            InlineKeyboardButton(text="🖼️ JPEG", callback_data="image:convert:jpeg"),
+            InlineKeyboardButton(text="🌐 WebP", callback_data="image:convert:webp"),
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="image:root")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def image_compression_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✨ Лёгкое · до 2560 px", callback_data="image:compress:light")],
+        [InlineKeyboardButton(text="⚖️ Среднее · до 1920 px", callback_data="image:compress:balanced")],
+        [InlineKeyboardButton(text="📦 Сильное · до 1280 px", callback_data="image:compress:strong")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="image:root")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
 def document_summary(info: DocumentInfo) -> str:
     if info.kind == "pdf":
         pages = info.page_count if info.page_count is not None else "неизвестно"
         return f"📄 PDF: {info.title}\nСтраниц: {pages}\n\nЧто сделать?"
     if info.kind == "image":
-        return f"🖼️ Изображение: {info.title}\n\nЧто сделать?"
+        dimensions = f"{info.image_width}×{info.image_height}" if info.image_width and info.image_height else ""
+        details = " · ".join(part for part in (info.image_format, dimensions, format_file_size(info.path)) if part)
+        return f"🖼️ Изображение: {info.title}\n{details}\n\nЧто сделать?"
     return f"📄 Документ: {info.title}\n\nЧто сделать?"
+
+
+def is_image_filename(filename: str) -> bool:
+    return Path(filename).suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
 
 
 def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
@@ -510,6 +553,18 @@ async def handle_video_upload(message: Message) -> None:
     await handle_uploaded_media(message, message.video, message.video.file_name or "video.mp4", "video")
 
 
+@dp.message(F.photo)
+async def handle_photo_upload(message: Message) -> None:
+    photo = message.photo[-1]
+    filename = f"image-{photo.file_unique_id}.jpg"
+    await audit_message(
+        message,
+        "image_upload_received",
+        detail={"file_name": filename, "file_size": photo.file_size, "source": "photo"},
+    )
+    await import_document_upload(message, photo, filename)
+
+
 @dp.message(F.document)
 async def handle_document_upload(message: Message) -> None:
     mime_type = (message.document.mime_type or "").lower()
@@ -528,14 +583,18 @@ async def handle_document_upload(message: Message) -> None:
             media_kind,
         )
         return
+    await import_document_upload(message, message.document, message.document.file_name or "document")
+
+
+async def import_document_upload(message: Message, telegram_file, filename: str) -> None:
     user_id = message.from_user.id
     forget_user_state(user_id)
-    status = await message.answer("Получаю документ...")
-    temp_path = documents.work_dir / f"telegram-{message.document.file_unique_id}"
+    image_upload = is_image_filename(filename)
+    status = await message.answer("Получаю изображение..." if image_upload else "Получаю документ...")
+    temp_path = documents.work_dir / f"telegram-{telegram_file.file_unique_id}"
     try:
         started_at = time.monotonic()
-        filename = message.document.file_name or "document"
-        await download_telegram_file_with_retry(message.document, temp_path)
+        await download_telegram_file_with_retry(telegram_file, temp_path)
         downloaded_at = time.monotonic()
         info = await documents.import_local_file(temp_path, filename)
         imported_at = time.monotonic()
@@ -544,7 +603,7 @@ async def handle_document_upload(message: Message) -> None:
         finished_at = time.monotonic()
         timing = {
             "file_name": filename,
-            "file_size": message.document.file_size,
+            "file_size": getattr(telegram_file, "file_size", None),
             "kind": info.kind,
             "pages": info.page_count,
             "download_ms": round((downloaded_at - started_at) * 1000),
@@ -553,11 +612,13 @@ async def handle_document_upload(message: Message) -> None:
             "total_ms": round((finished_at - started_at) * 1000),
         }
         logging.info("Document upload timing: %s", timing)
-        await audit_message(message, "document_upload_ready", detail=timing)
+        action = "image_upload_ready" if info.kind == "image" else "document_upload_ready"
+        await audit_message(message, action, detail=timing)
     except Exception as exc:
         logging.exception("Document upload failed")
-        await audit_message(message, "document_upload_ready", status="error", detail={"file_name": message.document.file_name, "error": str(exc)})
-        await status.edit_text(f"Не получилось обработать документ: {exc}")
+        action = "image_upload_ready" if image_upload else "document_upload_ready"
+        await audit_message(message, action, status="error", detail={"file_name": filename, "error": str(exc)})
+        await status.edit_text(f"Не получилось обработать файл: {exc}")
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -621,12 +682,104 @@ async def save_document(callback: CallbackQuery) -> None:
         await callback.message.edit_text("Документ потерялся. Пришли его еще раз.")
         await callback.answer()
         return
-    await callback.message.edit_text("Документ готов. Загружаю в чат 📤")
+    label = "Изображение" if info.kind == "image" else "Документ"
+    await callback.message.edit_text(f"{label} готово. Загружаю в чат 📤")
     await callback.answer()
     result = DownloadResult(info.path, info.title, "document")
     delivered = await delivery.send_or_share_result(callback.message, result)
     await audit_callback(callback, "document_save", detail={"title": info.title, "file_size": info.size_bytes, "delivered": delivered})
     await answer_done_if_delivered(callback.message, delivered)
+
+
+@dp.callback_query(F.data == "image:root")
+async def return_to_image_actions(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info or info.kind != "image":
+        await callback.message.edit_text("Изображение потерялось. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(document_summary(info), reply_markup=image_action_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "image:convert_menu")
+async def show_image_conversion(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info or info.kind != "image":
+        await callback.message.edit_text("Изображение потерялось. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text("В какой формат конвертировать?", reply_markup=image_conversion_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "image:compress_menu")
+async def show_image_compression(callback: CallbackQuery) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info or info.kind != "image":
+        await callback.message.edit_text("Изображение потерялось. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text("Выбери уровень сжатия:", reply_markup=image_compression_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("image:convert:"))
+async def convert_uploaded_image(callback: CallbackQuery) -> None:
+    target = callback.data.rsplit(":", 1)[1]
+    await process_uploaded_image(callback, "convert", target)
+
+
+@dp.callback_query(F.data.startswith("image:compress:"))
+async def compress_uploaded_image(callback: CallbackQuery) -> None:
+    profile = callback.data.rsplit(":", 1)[1]
+    await process_uploaded_image(callback, "compress", profile)
+
+
+async def process_uploaded_image(callback: CallbackQuery, action: str, option: str) -> None:
+    info = pending_documents.get(callback.from_user.id)
+    if not info or info.kind != "image":
+        await callback.message.edit_text("Изображение потерялось. Пришли его еще раз.")
+        await callback.answer()
+        return
+    verb = "Конвертирую" if action == "convert" else "Сжимаю"
+    await callback.message.edit_text(f"{verb} изображение... ⚙️")
+    await callback.answer()
+    result = None
+    user_id = callback.from_user.id
+    job_started = False
+    try:
+        jobs.start(user_id, JobKind.IMAGE, f"{verb.lower()} изображения")
+        job_started = True
+        if action == "convert":
+            result = await images.convert(info.path, option)
+        else:
+            result = await images.compress(info.path, option)
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(
+            callback,
+            f"image_{action}",
+            detail={
+                "title": info.title,
+                "option": option,
+                "source_size": info.size_bytes,
+                "result_size": result.path.stat().st_size,
+                "delivered": delivered,
+            },
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except Exception as exc:
+        logging.exception("Image processing failed")
+        await audit_callback(
+            callback,
+            f"image_{action}",
+            status="error",
+            detail={"title": info.title, "option": option, "error": str(exc)},
+        )
+        await callback.message.answer(f"Не получилось обработать изображение: {exc}")
+    finally:
+        if job_started:
+            jobs.finish(user_id)
 
 
 @dp.callback_query(F.data == "doc:info")
