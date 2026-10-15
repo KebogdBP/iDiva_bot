@@ -213,29 +213,33 @@ Tasks:
 
 - Detect playlists.
 - Show playlist title and item count.
-- Set MVP item limit, for example 10 items.
+- Apply separate safety limits for audio and video playlists.
 - Let user choose:
-  - first N items;
-  - audio playlist;
-  - video playlist;
+  - the current item;
+  - a regular playlist;
+  - the first 10 or 20 items from a dynamic YouTube Mix;
   - cancel.
-- Send files one by one or as a zip archive.
+- Send each file immediately after it is ready, then continue with the next item.
 - Stop if total size becomes too large.
 
 Expected result:
 
 ```text
-Bot: Playlist found, 24 videos. MVP limit is 10.
-User: Download first 5 as MP3 192.
-Bot sends 5 files.
+Bot: Regular playlist found, 24 videos. Download all as MP3 192?
+User: Confirm.
+Bot downloads and sends every file sequentially.
+
+Bot: YouTube Mix found.
+User: Download the first 10 as MP3 192.
+Bot downloads and sends 10 files sequentially.
 ```
 
 Implementation notes:
 
 - Playlists can be expensive.
-- Always limit item count.
+- Always limit item count separately for audio and video; keep Mix explicitly bounded.
 - Use `ignoreerrors=True` so one broken item does not fail the entire playlist.
-- Status: implemented in MVP with first-item batch limits.
+- Status: implemented in MVP with regular playlist and YouTube Mix flows.
 
 ## Phase 7: Direct Audio Parser Improvements
 

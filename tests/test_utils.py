@@ -22,6 +22,9 @@ from app.downloader import (
     single_item_url,
     TrimRequest,
     uploaded_media_kind,
+    YouTubeCollectionKind,
+    youtube_collection_context,
+    youtube_collection_url,
 )
 
 
@@ -33,6 +36,9 @@ def test_extract_first_url() -> None:
 def test_clean_single_video_url_removes_playlist_parameters() -> None:
     assert clean_single_video_url("https://youtube.com/watch?v=abc&list=xyz&index=2") == "https://youtube.com/watch?v=abc"
     assert clean_single_video_url("https://youtube.com/watch?list=xyz&v=abc") == "https://youtube.com/watch?v=abc"
+    assert clean_single_video_url(
+        "https://m.youtube.com/watch?v=abc&list=RDabc&start_radio=1&ra=m"
+    ) == "https://m.youtube.com/watch?v=abc"
 
 
 def test_explicit_youtube_playlist_url() -> None:
@@ -41,6 +47,33 @@ def test_explicit_youtube_playlist_url() -> None:
     assert not is_explicit_playlist_url("https://www.youtube.com/watch?v=abc&list=PL123")
     assert not is_explicit_playlist_url("https://youtube.com.evil.example/playlist?list=PL123")
     assert not is_explicit_playlist_url("https://example.com/playlist?list=PL123")
+
+
+def test_youtube_video_inside_playlist_has_collection_context() -> None:
+    url = "https://www.youtube.com/watch?v=7pxEO13Kprw&list=PLch_mi4xrD3w"
+
+    context = youtube_collection_context(url)
+
+    assert context is not None
+    assert context.kind == YouTubeCollectionKind.PLAYLIST
+    assert context.list_id == "PLch_mi4xrD3w"
+    assert context.has_current_item is True
+    assert youtube_collection_url(url) == "https://www.youtube.com/playlist?list=PLch_mi4xrD3w"
+
+
+def test_youtube_mix_is_distinguished_from_regular_playlist() -> None:
+    url = "https://m.youtube.com/watch?v=Rzt4aj2ydSg&list=RDRzt4aj2ydSg&start_radio=1&ra=m"
+
+    context = youtube_collection_context(url)
+
+    assert context is not None
+    assert context.kind == YouTubeCollectionKind.MIX
+    assert context.has_current_item is True
+    assert youtube_collection_url(url) == url
+
+
+def test_collection_context_rejects_spoofed_youtube_host() -> None:
+    assert youtube_collection_context("https://youtube.com.evil.example/watch?v=x&list=PL123") is None
 
 
 @pytest.mark.parametrize(
@@ -751,15 +784,15 @@ def test_trim_audio_file_builds_ffmpeg_command(
     assert cmd[cmd.index("-b:a") + 1] == "192k"
 
 
-def test_playlist_audio_uses_limit_and_quality(
+def test_list_playlist_entries_uses_flat_metadata_and_safety_limit(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    captured_opts = {}
+    captured = {}
 
     class FakeYdl:
         def __init__(self, opts):
-            captured_opts.update(opts)
+            captured["opts"] = opts
 
         def __enter__(self):
             return self
@@ -768,32 +801,43 @@ def test_playlist_audio_uses_limit_and_quality(
             return None
 
         def extract_info(self, url: str, download: bool):
-            workdir = Path(captured_opts["outtmpl"]).parent
-            workdir.mkdir(parents=True, exist_ok=True)
-            (workdir / "001 - One.mp3").write_bytes(b"x" * 1024 * 1024)
-            (workdir / "002 - Two.mp3").write_bytes(b"x" * 1024 * 1024)
-            return {"title": "Playlist"}
+            captured["url"] = url
+            return {
+                "title": "Playlist",
+                "playlist_count": 48,
+                "entries": [
+                    {"id": "one", "title": "One", "playlist_index": 1},
+                    {"id": "two", "title": "Two", "playlist_index": 2},
+                    {"id": "three", "title": "Three", "playlist_index": 3},
+                ],
+            }
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
     downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
 
-    results = downloader._download_playlist_audio_sync("https://example.com/list", 2, "192")
+    info = downloader._list_playlist_entries_sync(
+        "https://youtube.com/watch?v=one&list=PL123",
+        2,
+    )
 
-    assert captured_opts["playlist_items"] == "1-2"
-    assert captured_opts["noplaylist"] is False
-    assert captured_opts["postprocessors"][0]["preferredquality"] == "192"
-    assert [result.title for result in results] == ["001 - One", "002 - Two"]
+    assert captured["url"] == "https://www.youtube.com/playlist?list=PL123"
+    assert captured["opts"]["extract_flat"] is True
+    assert captured["opts"]["playlistend"] == 3
+    assert info.total_count == 48
+    assert info.truncated is True
+    assert [entry.url for entry in info.entries] == [
+        "https://www.youtube.com/watch?v=one",
+        "https://www.youtube.com/watch?v=two",
+    ]
 
 
-def test_playlist_video_uses_limit_and_quality(
+def test_list_playlist_entries_uses_available_count_when_total_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    captured_opts = {}
-
     class FakeYdl:
         def __init__(self, opts):
-            captured_opts.update(opts)
+            pass
 
         def __enter__(self):
             return self
@@ -802,32 +846,25 @@ def test_playlist_video_uses_limit_and_quality(
             return None
 
         def extract_info(self, url: str, download: bool):
-            workdir = Path(captured_opts["outtmpl"]).parent
-            workdir.mkdir(parents=True, exist_ok=True)
-            (workdir / "001 - One.mp4").write_bytes(b"x" * 1024 * 1024)
-            return {"title": "Playlist"}
+            return {
+                "title": "Mix",
+                "entries": [
+                    {"url": "https://youtube.com/watch?v=one", "title": "One"},
+                    {"url": "https://youtube.com/watch?v=two", "title": "Two"},
+                ],
+            }
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
     downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
 
-    results = downloader._download_playlist_video_sync("https://example.com/list", 1, "720")
+    info = downloader._list_playlist_entries_sync(
+        "https://youtube.com/watch?v=one&list=RDone&start_radio=1",
+        5,
+    )
 
-    assert captured_opts["playlist_items"] == "1-1"
-    assert "[height<=720]" in captured_opts["format"]
-    assert len(results) == 1
-
-
-def test_playlist_rejects_invalid_limits_and_quality(tmp_path: Path) -> None:
-    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
-
-    with pytest.raises(ValueError, match="Playlist limit"):
-        downloader._download_playlist_audio_sync("https://example.com/list", 11, "192")
-
-    with pytest.raises(ValueError, match="Unsupported playlist audio quality"):
-        downloader._download_playlist_audio_sync("https://example.com/list", 1, "original")
-
-    with pytest.raises(ValueError, match="Unsupported playlist video quality"):
-        downloader._download_playlist_video_sync("https://example.com/list", 1, "360")
+    assert info.total_count == 2
+    assert info.truncated is False
+    assert len(info.entries) == 2
 
 
 def test_trim_video_file_builds_ffmpeg_command(

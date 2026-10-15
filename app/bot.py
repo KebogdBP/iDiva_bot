@@ -5,7 +5,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -22,6 +22,7 @@ from .downloader import (
     DownloadCancelled,
     DownloadResult,
     Downloader,
+    PlaylistInfo,
     SubtitleTrack,
     TrimRequest,
     UploadedMediaInfo,
@@ -31,6 +32,8 @@ from .downloader import (
     is_youtube_url,
     parse_time_input,
     uploaded_media_kind,
+    YouTubeCollectionKind,
+    youtube_collection_context,
 )
 from .file_share import (
     FileShareStore,
@@ -88,6 +91,7 @@ pending_document_steps: dict[int, dict] = {}
 pending_uploaded_media: dict[int, UploadedMediaInfo] = {}
 pending_uploaded_media_steps: dict[int, dict] = {}
 pending_subtitle_tracks: dict[int, list[SubtitleTrack]] = {}
+pending_playlists: dict[int, PlaylistInfo] = {}
 
 
 def forget_user_state(user_id: int) -> None:
@@ -97,6 +101,7 @@ def forget_user_state(user_id: int) -> None:
     pending_document_steps.pop(user_id, None)
     pending_uploaded_media_steps.pop(user_id, None)
     pending_subtitle_tracks.pop(user_id, None)
+    pending_playlists.pop(user_id, None)
     old_document = pending_documents.pop(user_id, None)
     if old_document:
         documents.cleanup(old_document.path)
@@ -271,76 +276,100 @@ def audio_compress_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def video_delivery_keyboard(quality: str, is_playlist: bool = False) -> InlineKeyboardMarkup:
-    buttons = [
-        [
-            InlineKeyboardButton(
-                text="⬇️ Скачать одно видео" if is_playlist else "⬇️ Скачать полностью",
-                callback_data=f"video_full:{quality}",
-            )
-        ],
-    ]
-    if is_playlist:
-        buttons.append([
-            InlineKeyboardButton(
-                text="📚 Скачать плейлист",
-                callback_data=f"playlist_options:video:{quality}",
-            )
-        ])
-    buttons.extend([
+def video_delivery_keyboard(
+    quality: str,
+    back_callback: str = "mode:video",
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"video_full:{quality}")],
         [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data=f"video_trim:{quality}")],
         [InlineKeyboardButton(text="🎞️ Обрезать в GIF", callback_data=f"video_gif:{quality}")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:video")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def audio_delivery_keyboard(
     quality: str,
-    back_callback: str,
-    is_playlist: bool = False,
+    back_callback: str = "mode:audio",
+    quality_mode: str = "a",
 ) -> InlineKeyboardMarkup:
-    back_mode = back_callback.split(":", 1)[1]
-    buttons = [
-        [
-            InlineKeyboardButton(
-                text="⬇️ Скачать один файл" if is_playlist else "⬇️ Скачать полностью",
-                callback_data=f"audio_full:{quality}",
-            )
-        ],
-    ]
-    if is_playlist and quality != "original":
-        buttons.append([
-            InlineKeyboardButton(
-                text="📚 Скачать плейлист",
-                callback_data=f"playlist_options:audio:{quality}",
-            )
-        ])
-    buttons.extend([
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬇️ Скачать полностью", callback_data=f"audio_full:{quality}")],
         [
             InlineKeyboardButton(
                 text="✂️ Обрезать фрагмент",
-                callback_data=f"audio_trim:{quality}:{back_mode}",
+                callback_data=f"audio_trim:{quality}:{quality_mode}",
             )
         ],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
+
+
+def quality_callback(mode: str, quality: str) -> str:
+    prefixes = {"v": "video_quality", "a": "audio_quality", "c": "audio_compress_quality"}
+    return f"{prefixes[mode]}:{quality}"
+
+
+def quality_menu_callback(mode: str) -> str:
+    return {"v": "mode:video", "a": "mode:audio", "c": "mode:audio_compress"}[mode]
+
+
+def is_valid_media_choice(mode: str, quality: str) -> bool:
+    allowed_qualities = {
+        "v": {"best", "1080", "720", "480"},
+        "a": {"original", "320", "192", "128"},
+        "c": {"128", "96", "64"},
+    }
+    return quality in allowed_qualities.get(mode, set())
+
+
+def media_scope_keyboard(
+    mode: str,
+    quality: str,
+    collection_kind: YouTubeCollectionKind,
+) -> InlineKeyboardMarkup:
+    kind = "video" if mode == "v" else "audio"
+    item_label = "🎬 Только это видео" if kind == "video" else "🎵 Только этот файл"
+    buttons = [[
+        InlineKeyboardButton(
+            text=item_label,
+            callback_data=f"media_scope:single:{mode}:{quality}",
+        )
+    ]]
+    if collection_kind == YouTubeCollectionKind.MIX:
+        buttons.extend([
+            [InlineKeyboardButton(
+                text="📻 Первые 10 из Mix",
+                callback_data=f"playlist_mix:{mode}:10:{quality}",
+            )],
+            [InlineKeyboardButton(
+                text="📻 Первые 20 из Mix",
+                callback_data=f"playlist_mix:{mode}:20:{quality}",
+            )],
+        ])
+    else:
+        buttons.append([
+            InlineKeyboardButton(
+                text="📚 Весь плейлист",
+                callback_data=f"media_scope:playlist:{mode}:{quality}",
+            )
+        ])
+    buttons.extend([
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=quality_menu_callback(mode))],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def playlist_limit_keyboard(kind: str, quality: str) -> InlineKeyboardMarkup:
-    label = "MP3" if kind == "audio" else "видео"
-    callback_prefix = "playlist_audio" if kind == "audio" else "playlist_video"
-    back_callback = f"{kind}_quality:{quality}"
+def playlist_confirmation_keyboard(mode: str, quality: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text=f"{label} · первые 3", callback_data=f"{callback_prefix}:3:{quality}"),
-            InlineKeyboardButton(text=f"{label} · первые 5", callback_data=f"{callback_prefix}:5:{quality}"),
-        ],
-        [InlineKeyboardButton(text=f"{label} · первые 10", callback_data=f"{callback_prefix}:10:{quality}")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback)],
+        [InlineKeyboardButton(
+            text="✅ Начать загрузку",
+            callback_data=f"playlist_start:{mode}:{quality}",
+        )],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=quality_callback(mode, quality))],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -529,6 +558,7 @@ async def handle_text(message: Message) -> None:
         return
 
     pending_urls[message.from_user.id] = url
+    pending_playlists.pop(message.from_user.id, None)
     is_playlist = is_explicit_playlist_url(url)
     await audit_message(
         message,
@@ -1294,9 +1324,18 @@ async def run_comments_export(callback: CallbackQuery, sort: str, limit: int | N
 async def choose_video_delivery(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
     url = pending_urls.get(callback.from_user.id, "")
+    pending_playlists.pop(callback.from_user.id, None)
+    context = youtube_collection_context(url)
+    if context:
+        await callback.message.edit_text(
+            "Что скачать?",
+            reply_markup=media_scope_keyboard("v", quality, context.kind),
+        )
+        await callback.answer()
+        return
     await callback.message.edit_text(
         "Как скачать видео?",
-        reply_markup=video_delivery_keyboard(quality, is_explicit_playlist_url(url)),
+        reply_markup=video_delivery_keyboard(quality),
     )
     await callback.answer()
 
@@ -1309,26 +1348,174 @@ async def choose_video_delivery(callback: CallbackQuery) -> None:
 )
 async def choose_audio_delivery(callback: CallbackQuery) -> None:
     mode, quality = callback.data.split(":", 1)
-    back_callback = "mode:audio_compress" if "compress" in mode else "mode:audio"
+    quality_mode = "c" if "compress" in mode else "a"
+    back_callback = quality_menu_callback(quality_mode)
     url = pending_urls.get(callback.from_user.id, "")
+    pending_playlists.pop(callback.from_user.id, None)
+    context = youtube_collection_context(url)
+    if context:
+        await callback.message.edit_text(
+            "Что скачать?",
+            reply_markup=media_scope_keyboard(quality_mode, quality, context.kind),
+        )
+        await callback.answer()
+        return
     await callback.message.edit_text(
         "Как скачать аудио?",
         reply_markup=audio_delivery_keyboard(
             quality,
             back_callback,
-            is_explicit_playlist_url(url),
+            quality_mode,
         ),
     )
     await callback.answer()
 
 
-@dp.callback_query(F.data.startswith("playlist_options:"))
-async def choose_playlist_limit(callback: CallbackQuery) -> None:
-    _, kind, quality = callback.data.split(":", 2)
+@dp.callback_query(F.data.startswith("media_scope:single:"))
+async def choose_single_item(callback: CallbackQuery) -> None:
+    try:
+        _, _, mode, quality = callback.data.split(":", 3)
+        back_callback = quality_callback(mode, quality)
+    except (KeyError, ValueError):
+        await callback.message.edit_text("Выбор устарел. Пришли ссылку еще раз.")
+        await callback.answer()
+        return
+    if mode == "v":
+        await callback.message.edit_text(
+            "Как скачать видео?",
+            reply_markup=video_delivery_keyboard(quality, back_callback),
+        )
+    else:
+        await callback.message.edit_text(
+            "Как скачать аудио?",
+            reply_markup=audio_delivery_keyboard(quality, back_callback, mode),
+        )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("media_scope:playlist:"))
+async def prepare_regular_playlist(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    context = youtube_collection_context(url or "")
+    try:
+        _, _, mode, quality = callback.data.split(":", 3)
+        if not is_valid_media_choice(mode, quality):
+            raise ValueError
+    except (AttributeError, ValueError):
+        context = None
+    if not url or not context or context.kind != YouTubeCollectionKind.PLAYLIST:
+        await callback.message.edit_text("Плейлист потерялся. Пришли ссылку еще раз.")
+        await callback.answer()
+        return
+
+    configured_limit = settings.max_playlist_video_items if mode == "v" else settings.max_playlist_audio_items
+    limit = min(configured_limit, 100)
+    pending_playlists.pop(callback.from_user.id, None)
+    await callback.message.edit_text("📚 Проверяю состав плейлиста...")
+    await callback.answer()
+    try:
+        info = await downloader.list_playlist_entries(url, limit)
+        pending_playlists[callback.from_user.id] = info
+        available = len(info.entries)
+        total = str(info.total_count) if info.total_count is not None else "неизвестно"
+        if info.truncated:
+            scope_text = (
+                f"В плейлисте: {total}.\n"
+                f"Безопасный лимит: первые {available}."
+            )
+        else:
+            scope_text = f"В плейлисте: {available}. Скачаю все."
+        await callback.message.edit_text(
+            f"📚 {info.title[:200]}\n{scope_text}\n\n"
+            "Каждый файл отправлю сразу, как только он будет готов. Начинаю?",
+            reply_markup=playlist_confirmation_keyboard(mode, quality),
+        )
+        await audit_callback(
+            callback,
+            "playlist_inspected",
+            detail={
+                "url": url,
+                "title": info.title,
+                "total_count": info.total_count,
+                "selected_count": available,
+                "truncated": info.truncated,
+            },
+        )
+    except Exception as exc:
+        logging.exception("Playlist inspection failed")
+        await audit_callback(callback, "playlist_inspected", status="error", detail={"url": url, "error": str(exc)})
+        await callback.message.edit_text(f"Не смогла прочитать плейлист: {exc}")
+
+
+@dp.callback_query(F.data.startswith("playlist_start:"))
+async def start_regular_playlist(callback: CallbackQuery) -> None:
+    try:
+        _, mode, quality = callback.data.split(":", 2)
+        if not is_valid_media_choice(mode, quality):
+            raise ValueError
+    except (AttributeError, ValueError):
+        await callback.message.edit_text("Выбор устарел. Пришли ссылку еще раз.")
+        await callback.answer()
+        return
+    info = pending_playlists.pop(callback.from_user.id, None)
+    if not info:
+        await callback.message.edit_text("Данные плейлиста устарели. Выбери его еще раз.")
+        await callback.answer()
+        return
     await callback.message.edit_text(
-        "Сколько файлов скачать из плейлиста?",
-        reply_markup=playlist_limit_keyboard(kind, quality),
+        download_started_text(f"Начала загрузку плейлиста из {len(info.entries)} файлов", "📚")
     )
+    await callback.answer()
+    await run_playlist_download(callback, info, mode, quality)
+
+
+@dp.callback_query(F.data.startswith("playlist_mix:"))
+async def start_youtube_mix(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id)
+    context = youtube_collection_context(url or "")
+    try:
+        _, mode, raw_limit, quality = callback.data.split(":", 3)
+        limit = int(raw_limit)
+        if not is_valid_media_choice(mode, quality) or limit not in {10, 20}:
+            raise ValueError
+    except (AttributeError, ValueError):
+        context = None
+    if not url or not context or context.kind != YouTubeCollectionKind.MIX:
+        await callback.message.edit_text("YouTube Mix потерялся. Пришли ссылку еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(f"📻 Собираю первые {limit} файлов из YouTube Mix...")
+    await callback.answer()
+    try:
+        info = await downloader.list_playlist_entries(url, limit)
+    except Exception as exc:
+        logging.exception("YouTube Mix inspection failed")
+        await audit_callback(callback, "youtube_mix_inspected", status="error", detail={"url": url, "error": str(exc)})
+        await callback.message.edit_text(f"Не смогла прочитать YouTube Mix: {exc}")
+        return
+    await callback.message.edit_text(
+        download_started_text(f"Начала загрузку {len(info.entries)} файлов из Mix", "📻")
+    )
+    await audit_callback(callback, "youtube_mix_inspected", detail={"url": url, "count": len(info.entries)})
+    await run_playlist_download(callback, info, mode, quality)
+
+
+@dp.callback_query(F.data.startswith("playlist_options:"))
+async def redirect_legacy_playlist_menu(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id, "")
+    context = youtube_collection_context(url)
+    try:
+        _, kind, quality = callback.data.split(":", 2)
+        mode = "v" if kind == "video" else "a"
+    except ValueError:
+        context = None
+    if not context:
+        await callback.message.edit_text("Выбор устарел. Пришли ссылку еще раз.")
+    else:
+        await callback.message.edit_text(
+            "Меню плейлиста обновилось. Что скачать?",
+            reply_markup=media_scope_keyboard(mode, quality, context.kind),
+        )
     await callback.answer()
 
 
@@ -1340,7 +1527,13 @@ async def ask_trim_start(callback: CallbackQuery) -> None:
         await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
         await callback.answer()
         return
-    pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start"}
+    back_callback = quality_callback("v", quality) if youtube_collection_context(url) else "mode:video"
+    pending_trim[callback.from_user.id] = {
+        "url": url,
+        "quality": quality,
+        "step": "start",
+        "back_callback": back_callback,
+    }
     await callback.message.edit_text(
         "Введи начальное время фрагмента. Например: 1:05",
         reply_markup=trim_back_keyboard(),
@@ -1352,18 +1545,24 @@ async def ask_trim_start(callback: CallbackQuery) -> None:
 async def ask_audio_trim_start(callback: CallbackQuery) -> None:
     parts = callback.data.split(":", 2)
     quality = parts[1]
-    back_callback = f"mode:{parts[2]}" if len(parts) == 3 else "mode:audio"
+    quality_mode = parts[2] if len(parts) == 3 and parts[2] in {"a", "c"} else "a"
     url = pending_urls.get(callback.from_user.id)
     if not url:
         await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
         await callback.answer()
         return
+    back_callback = (
+        quality_callback(quality_mode, quality)
+        if youtube_collection_context(url)
+        else quality_menu_callback(quality_mode)
+    )
     pending_trim[callback.from_user.id] = {
         "url": url,
         "quality": quality,
         "step": "start",
         "output": "audio",
         "back_callback": back_callback,
+        "quality_mode": quality_mode,
     }
     await callback.message.edit_text(
         "Введи начальное время аудио. Например: 1:05",
@@ -1380,7 +1579,14 @@ async def ask_gif_start(callback: CallbackQuery) -> None:
         await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
         await callback.answer()
         return
-    pending_trim[callback.from_user.id] = {"url": url, "quality": quality, "step": "start", "output": "gif"}
+    back_callback = quality_callback("v", quality) if youtube_collection_context(url) else "mode:video"
+    pending_trim[callback.from_user.id] = {
+        "url": url,
+        "quality": quality,
+        "step": "start",
+        "output": "gif",
+        "back_callback": back_callback,
+    }
     await callback.message.edit_text(
         f"Введи начальное время GIF. Например: 1:05\n"
         f"Максимальная длина GIF: {settings.gif_max_seconds} сек.",
@@ -1403,7 +1609,7 @@ async def return_from_trim(callback: CallbackQuery) -> None:
             reply_markup=audio_delivery_keyboard(
                 quality,
                 trim_state.get("back_callback", "mode:audio"),
-                is_explicit_playlist_url(trim_state["url"]),
+                trim_state.get("quality_mode", "a"),
             ),
         )
     else:
@@ -1411,7 +1617,7 @@ async def return_from_trim(callback: CallbackQuery) -> None:
             "Как скачать видео?",
             reply_markup=video_delivery_keyboard(
                 quality,
-                is_explicit_playlist_url(trim_state["url"]),
+                trim_state.get("back_callback", "mode:video"),
             ),
         )
     await callback.answer()
@@ -1691,84 +1897,189 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
                 await status_task
 
 
-@dp.callback_query(F.data.startswith("playlist_audio:"))
-async def download_playlist_audio(callback: CallbackQuery) -> None:
-    url = pending_urls.get(callback.from_user.id)
-    if not url:
-        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
-        await callback.answer()
-        return
-    _, raw_limit, quality = callback.data.split(":", 2)
-    limit = min(int(raw_limit), settings.max_playlist_items)
-    await callback.message.edit_text(download_started_text(f"Начала загрузку {limit} треков в MP3 {quality}", "🎵"))
+@dp.callback_query(
+    F.data.startswith("playlist_audio:") | F.data.startswith("playlist_video:")
+)
+async def redirect_legacy_playlist_start(callback: CallbackQuery) -> None:
+    url = pending_urls.get(callback.from_user.id, "")
+    context = youtube_collection_context(url)
+    try:
+        prefix, _, quality = callback.data.split(":", 2)
+        mode = "v" if prefix == "playlist_video" else "a"
+    except (AttributeError, ValueError):
+        context = None
+    if not context:
+        await callback.message.edit_text("Выбор устарел. Пришли ссылку еще раз.")
+    else:
+        await callback.message.edit_text(
+            "Меню плейлиста обновилось. Что скачать?",
+            reply_markup=media_scope_keyboard(mode, quality, context.kind),
+        )
     await callback.answer()
-    await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=True)
-
-
-@dp.callback_query(F.data.startswith("playlist_video:"))
-async def download_playlist_video(callback: CallbackQuery) -> None:
-    url = pending_urls.get(callback.from_user.id)
-    if not url:
-        await callback.message.edit_text("Ссылка потерялась. Пришли ее еще раз.")
-        await callback.answer()
-        return
-    _, raw_limit, quality = callback.data.split(":", 2)
-    limit = min(int(raw_limit), settings.max_playlist_items)
-    await callback.message.edit_text(download_started_text(f"Начала загрузку {limit} видео в {quality}p", "🎬"))
-    await callback.answer()
-    await run_playlist_download(callback.message, callback.message, callback.from_user.id, url, limit, quality, audio=False)
 
 
 async def run_playlist_download(
-    message: Message,
-    status_message: Message,
-    user_id: int,
-    url: str,
-    limit: int,
+    callback: CallbackQuery,
+    info: PlaylistInfo,
+    mode: str,
     quality: str,
-    audio: bool,
 ) -> None:
-    results = []
+    message = callback.message
+    user_id = callback.from_user.id
+    audio = mode != "v"
+    total = len(info.entries)
+    delivered_count = 0
+    failed_count = 0
+    cancelled = False
+    job_started = False
     status_task = None
     kind = JobKind.PLAYLIST_AUDIO if audio else JobKind.PLAYLIST_VIDEO
-    label = f"плейлист {'MP3' if audio else 'видео'} x{limit}"
+    label = f"плейлист {'аудио' if audio else 'видео'} x{total}"
     try:
         jobs.start(user_id, kind, label)
-        status_task = asyncio.create_task(update_status_message(status_message, user_id))
-        if audio:
-            results = await downloader.download_playlist_audio(
-                url,
-                limit,
-                quality,
-                on_progress=lambda progress: jobs.update_progress(user_id, progress),
-                should_cancel=lambda: jobs.is_cancelled(user_id),
-            )
+        job_started = True
+        status_task = asyncio.create_task(update_status_message(message, user_id))
+        for position, entry in enumerate(info.entries, start=1):
+            if jobs.is_cancelled(user_id):
+                cancelled = True
+                break
+
+            def update_item_progress(progress: ProgressSnapshot) -> None:
+                jobs.update_progress(user_id, ProgressSnapshot(
+                    stage=f"Файл {position}/{total} · {progress.stage}",
+                    percent=progress.percent,
+                    speed=progress.speed,
+                    eta=progress.eta,
+                ))
+
+            result = None
+            try:
+                jobs.update_progress(
+                    user_id,
+                    ProgressSnapshot(stage=f"Файл {position}/{total} · подготовка", percent=0),
+                )
+                if audio:
+                    result = await downloader.download_audio(
+                        entry.url,
+                        quality,
+                        on_progress=update_item_progress,
+                        should_cancel=lambda: jobs.is_cancelled(user_id),
+                    )
+                else:
+                    result = await downloader.download_video(
+                        entry.url,
+                        quality,
+                        on_progress=update_item_progress,
+                        should_cancel=lambda: jobs.is_cancelled(user_id),
+                    )
+                if jobs.is_cancelled(user_id):
+                    cancelled = True
+                    break
+
+                jobs.update_progress(
+                    user_id,
+                    ProgressSnapshot(stage=f"Файл {position}/{total} · отправляю в Telegram"),
+                )
+                numbered_result = DownloadResult(
+                    path=result.path,
+                    title=f"{position}/{total} · {result.title}",
+                    kind=result.kind,
+                )
+                delivered = False
+                for attempt in range(3):
+                    try:
+                        delivered = await delivery.send_or_share_result(message, numbered_result)
+                        break
+                    except TelegramRetryAfter as exc:
+                        if attempt == 2:
+                            raise
+                        jobs.update_progress(
+                            user_id,
+                            ProgressSnapshot(
+                                stage=f"Telegram попросил подождать {exc.retry_after} сек.",
+                            ),
+                        )
+                        await asyncio.sleep(exc.retry_after + 1)
+                if delivered:
+                    delivered_count += 1
+                else:
+                    failed_count += 1
+                await audit_callback(
+                    callback,
+                    "playlist_item_finished",
+                    status="ok" if delivered else "error",
+                    detail={
+                        "playlist": info.title,
+                        "index": entry.index,
+                        "position": position,
+                        "title": entry.title,
+                        "kind": "audio" if audio else "video",
+                        "quality": quality,
+                        "delivered": delivered,
+                    },
+                )
+            except DownloadCancelled:
+                cancelled = True
+                break
+            except Exception as exc:
+                failed_count += 1
+                logging.exception("Playlist item failed: %s", entry.title)
+                await audit_callback(
+                    callback,
+                    "playlist_item_finished",
+                    status="error",
+                    detail={
+                        "playlist": info.title,
+                        "index": entry.index,
+                        "position": position,
+                        "title": entry.title,
+                        "kind": "audio" if audio else "video",
+                        "quality": quality,
+                        "error": str(exc),
+                    },
+                )
+            finally:
+                if result is not None:
+                    downloader.cleanup(result.path)
+
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
+            status_task = None
+
+        if cancelled:
+            summary = f"⏹ Загрузка остановлена.\nОтправлено: {delivered_count} из {total}."
+            audit_status = "cancelled"
         else:
-            results = await downloader.download_playlist_video(
-                url,
-                limit,
-                quality,
-                on_progress=lambda progress: jobs.update_progress(user_id, progress),
-                should_cancel=lambda: jobs.is_cancelled(user_id),
+            summary = (
+                f"✅ Плейлист завершён.\n"
+                f"Отправлено: {delivered_count}.\n"
+                f"Пропущено: {failed_count}."
             )
-        if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
-            await message.answer("Задача отменена.")
-            return
-        await finish_download_message(status_message, user_id, f"Файлы готовы. Загружаю в чат: {len(results)} 📤")
-        delivered_count = 0
-        for result in results:
-            if await delivery.send_or_share_result(message, result):
-                delivered_count += 1
-        await answer_done_if_delivered(message, delivered_count > 0)
-    except DownloadCancelled:
-        await message.answer("Задача отменена.")
+            audit_status = "ok" if failed_count == 0 else "partial"
+        await finish_download_message(message, user_id, summary)
+        await audit_callback(
+            callback,
+            "playlist_finished",
+            status=audit_status,
+            detail={
+                "title": info.title,
+                "kind": "audio" if audio else "video",
+                "quality": quality,
+                "requested": total,
+                "delivered": delivered_count,
+                "failed": failed_count,
+            },
+        )
+        if not cancelled:
+            await answer_done_if_delivered(message, delivered_count > 0, reuse_source=True)
     except Exception as exc:
         logging.exception("Playlist download failed")
         await message.answer(f"Не получилось скачать плейлист: {exc}")
     finally:
-        if results:
-            downloader.cleanup(results[0].path)
-        jobs.finish(user_id)
+        if job_started:
+            jobs.finish(user_id)
         if status_task is not None:
             status_task.cancel()
             with suppress(asyncio.CancelledError):

@@ -10,39 +10,68 @@ from app.bot import (  # noqa: E402
     image_action_keyboard,
     image_compression_keyboard,
     image_conversion_keyboard,
-    playlist_limit_keyboard,
+    is_valid_media_choice,
+    media_scope_keyboard,
+    playlist_confirmation_keyboard,
     video_delivery_keyboard,
 )
 from app.documents import DocumentInfo  # noqa: E402
+from app.downloader import YouTubeCollectionKind  # noqa: E402
 
 
 def callback_values(markup) -> list[str]:
     return [button.callback_data for row in markup.inline_keyboard for button in row]
 
 
-def test_video_playlist_choice_appears_only_for_collection() -> None:
-    single = callback_values(video_delivery_keyboard("720"))
-    playlist = callback_values(video_delivery_keyboard("720", is_playlist=True))
+def test_video_delivery_menu_contains_single_file_actions() -> None:
+    callbacks = callback_values(video_delivery_keyboard("720", "video_quality:720"))
 
-    assert "playlist_options:video:720" not in single
-    assert "playlist_options:video:720" in playlist
-    assert "video_full:720" in playlist
+    assert "video_full:720" in callbacks
+    assert "video_trim:720" in callbacks
+    assert "video_gif:720" in callbacks
+    assert "video_quality:720" in callbacks
 
 
-def test_audio_playlist_choice_keeps_selected_quality() -> None:
-    callbacks = callback_values(audio_delivery_keyboard("192", "mode:audio", is_playlist=True))
+def test_audio_delivery_menu_keeps_selected_quality_and_mode() -> None:
+    callbacks = callback_values(audio_delivery_keyboard("192", "audio_quality:192", "a"))
 
-    assert "playlist_options:audio:192" in callbacks
     assert "audio_full:192" in callbacks
+    assert "audio_trim:192:a" in callbacks
+    assert "audio_quality:192" in callbacks
 
 
-def test_playlist_limit_keyboard_preserves_kind_and_quality() -> None:
-    callbacks = callback_values(playlist_limit_keyboard("video", "1080"))
+def test_regular_playlist_scope_offers_current_item_or_whole_playlist() -> None:
+    callbacks = callback_values(media_scope_keyboard("v", "1080", YouTubeCollectionKind.PLAYLIST))
 
-    assert "playlist_video:3:1080" in callbacks
-    assert "playlist_video:5:1080" in callbacks
-    assert "playlist_video:10:1080" in callbacks
-    assert "video_quality:1080" in callbacks
+    assert "media_scope:single:v:1080" in callbacks
+    assert "media_scope:playlist:v:1080" in callbacks
+    assert "playlist_mix:v:10:1080" not in callbacks
+    assert "mode:video" in callbacks
+
+
+def test_youtube_mix_scope_offers_bounded_batches() -> None:
+    callbacks = callback_values(media_scope_keyboard("a", "128", YouTubeCollectionKind.MIX))
+
+    assert "media_scope:single:a:128" in callbacks
+    assert "playlist_mix:a:10:128" in callbacks
+    assert "playlist_mix:a:20:128" in callbacks
+    assert "media_scope:playlist:a:128" not in callbacks
+
+
+def test_playlist_confirmation_preserves_mode_and_quality() -> None:
+    callbacks = callback_values(playlist_confirmation_keyboard("c", "96"))
+
+    assert "playlist_start:c:96" in callbacks
+    assert "audio_compress_quality:96" in callbacks
+
+
+def test_playlist_choice_accepts_only_menu_modes_and_qualities() -> None:
+    assert is_valid_media_choice("v", "1080")
+    assert is_valid_media_choice("a", "original")
+    assert is_valid_media_choice("c", "64")
+    assert not is_valid_media_choice("v", "original")
+    assert not is_valid_media_choice("a", "96")
+    assert not is_valid_media_choice("unknown", "128")
 
 
 def test_image_action_keyboard_offers_compression_and_conversion() -> None:

@@ -18,7 +18,9 @@ Telegram bot that receives a media URL and returns a downloadable audio or video
 - Progress updates for downloads.
 - Video trimming by start and end time.
 - GIF creation from a trimmed video fragment.
-- Limited playlist download for the first 3/5/10 audio items and first 3/5 video items.
+- Regular YouTube playlist detection with a confirmation step and separate audio/video safety limits.
+- YouTube Mix detection with bounded choices for the first 10 or 20 items.
+- Sequential playlist delivery: each completed file is sent immediately before the next starts.
 - Direct HTTP download links for files that are too large for Telegram upload.
 - Document MVP first slice:
   - PDF/DOCX/TXT/image file intake from Telegram documents.

@@ -8,6 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -23,7 +24,6 @@ URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
 TRAILING_URL_PUNCTUATION = ".,!?;:"
 VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128", "96", "64"}
-VALID_PLAYLIST_AUDIO_QUALITIES = {"320", "192", "128", "96", "64"}
 DEFAULT_CONCURRENT_FRAGMENTS = 4
 MAX_SUBTITLE_TRACKS = 20
 YOUTUBE_HOSTS = {"youtu.be", "youtube.com"}
@@ -57,6 +57,18 @@ class DownloadCancelled(RuntimeError):
     pass
 
 
+class YouTubeCollectionKind(StrEnum):
+    PLAYLIST = "playlist"
+    MIX = "mix"
+
+
+@dataclass(frozen=True)
+class YouTubeCollectionContext:
+    kind: YouTubeCollectionKind
+    list_id: str | None
+    has_current_item: bool
+
+
 @dataclass(frozen=True)
 class MediaInfo:
     url: str
@@ -88,6 +100,21 @@ class SubtitleTrack:
 
 
 @dataclass(frozen=True)
+class PlaylistEntry:
+    index: int
+    url: str
+    title: str
+
+
+@dataclass(frozen=True)
+class PlaylistInfo:
+    title: str
+    entries: tuple[PlaylistEntry, ...]
+    total_count: int | None
+    truncated: bool
+
+
+@dataclass(frozen=True)
 class TrimRequest:
     start: int | None = None
     end: int | None = None
@@ -108,7 +135,7 @@ def clean_single_video_url(url: str) -> str:
     query = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key not in {"list", "start_radio", "index"}
+        if key not in {"list", "start_radio", "index", "ra"}
     ]
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
@@ -123,25 +150,49 @@ def is_youtube_url(url: str) -> bool:
     return any(hostname == host or hostname.endswith(f".{host}") for host in YOUTUBE_HOSTS)
 
 
-def is_explicit_playlist_url(url: str) -> bool:
+def youtube_collection_context(url: str) -> YouTubeCollectionContext | None:
     if not is_youtube_url(url):
-        return False
+        return None
     parsed = urlsplit(url)
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    if bool(query.get("list")) and (
-        parsed.path.rstrip("/") == "/playlist" or not query.get("v")
-    ):
-        return True
+    list_id = query.get("list") or None
+    if list_id:
+        kind = (
+            YouTubeCollectionKind.MIX
+            if list_id.upper().startswith("RD")
+            else YouTubeCollectionKind.PLAYLIST
+        )
+        return YouTubeCollectionContext(
+            kind=kind,
+            list_id=list_id,
+            has_current_item=bool(query.get("v")) or parsed.netloc.lower().endswith("youtu.be"),
+        )
+
     path_parts = [part for part in parsed.path.split("/") if part]
-    if not path_parts:
-        return False
-    return path_parts[0].startswith("@") or path_parts[0].lower() in {
-        "channel",
-        "c",
-        "user",
-        "feed",
-        "hashtag",
-    }
+    if path_parts and (
+        path_parts[0].startswith("@")
+        or path_parts[0].lower() in {"channel", "c", "user", "feed", "hashtag"}
+    ):
+        return YouTubeCollectionContext(
+            kind=YouTubeCollectionKind.PLAYLIST,
+            list_id=None,
+            has_current_item=False,
+        )
+    return None
+
+
+def is_explicit_playlist_url(url: str) -> bool:
+    context = youtube_collection_context(url)
+    return bool(context and not context.has_current_item)
+
+
+def youtube_collection_url(url: str) -> str:
+    context = youtube_collection_context(url)
+    if not context:
+        raise ValueError("YouTube collection was not found in URL")
+    if context.kind == YouTubeCollectionKind.MIX or not context.list_id:
+        return url
+    return f"https://www.youtube.com/playlist?list={context.list_id}"
 
 
 def single_item_url(url: str) -> str:
@@ -368,6 +419,9 @@ class Downloader:
     async def list_subtitle_tracks(self, url: str) -> list[SubtitleTrack]:
         return await asyncio.to_thread(self._list_subtitle_tracks_sync, url)
 
+    async def list_playlist_entries(self, url: str, limit: int) -> PlaylistInfo:
+        return await asyncio.to_thread(self._list_playlist_entries_sync, url, limit)
+
     async def download_subtitle(self, url: str, track: SubtitleTrack, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_subtitle_sync, url, track, should_cancel)
 
@@ -450,26 +504,6 @@ class Downloader:
 
     async def download_direct_audio(self, file: DirectAudioFile, on_progress=None, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._download_direct_audio_sync, file, on_progress, should_cancel)
-
-    async def download_playlist_audio(
-        self,
-        url: str,
-        limit: int,
-        quality: str,
-        on_progress=None,
-        should_cancel=None,
-    ) -> list[DownloadResult]:
-        return await asyncio.to_thread(self._download_playlist_audio_sync, url, limit, quality, on_progress, should_cancel)
-
-    async def download_playlist_video(
-        self,
-        url: str,
-        limit: int,
-        quality: str,
-        on_progress=None,
-        should_cancel=None,
-    ) -> list[DownloadResult]:
-        return await asyncio.to_thread(self._download_playlist_video_sync, url, limit, quality, on_progress, should_cancel)
 
     def assert_sendable(self, path: Path) -> None:
         size_mb = path.stat().st_size / 1024 / 1024
@@ -602,6 +636,55 @@ class Downloader:
         duration = info.get("duration")
         entry_count = len(entries) if entries else None
         return MediaInfo(url=url, title=title, duration=duration, is_playlist=is_playlist, entry_count=entry_count)
+
+    def _list_playlist_entries_sync(self, url: str, limit: int) -> PlaylistInfo:
+        if limit < 1 or limit > 100:
+            raise ValueError("Playlist inspection limit must be between 1 and 100")
+        collection_url = youtube_collection_url(url)
+        validate_public_url(collection_url, allow_private=self.allow_private_urls)
+        opts = {
+            **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
+            "extract_flat": True,
+            "noplaylist": False,
+            "playlistend": limit + 1,
+            "ignoreerrors": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(collection_url, download=False)
+        if not isinstance(info, dict):
+            raise RuntimeError("Не удалось получить данные плейлиста")
+
+        raw_entries = [entry for entry in (info.get("entries") or []) if isinstance(entry, dict)]
+        entries: list[PlaylistEntry] = []
+        for fallback_index, entry in enumerate(raw_entries[:limit], start=1):
+            entry_url = entry.get("webpage_url") or entry.get("url")
+            entry_id = entry.get("id")
+            if not isinstance(entry_url, str) or not entry_url.startswith(("http://", "https://")):
+                if not entry_id:
+                    continue
+                entry_url = f"https://www.youtube.com/watch?v={entry_id}"
+            entries.append(PlaylistEntry(
+                index=int(entry.get("playlist_index") or fallback_index),
+                url=clean_single_video_url(entry_url),
+                title=str(entry.get("title") or f"Файл {fallback_index}"),
+            ))
+        if not entries:
+            raise RuntimeError("В плейлисте не нашлось доступных файлов")
+
+        raw_total = info.get("playlist_count") or info.get("n_entries")
+        try:
+            total_count = int(raw_total) if raw_total is not None else None
+        except (TypeError, ValueError):
+            total_count = None
+        truncated = len(raw_entries) > limit or bool(total_count and total_count > len(entries))
+        if total_count is None and not truncated:
+            total_count = len(entries)
+        return PlaylistInfo(
+            title=str(info.get("title") or info.get("playlist_title") or "Плейлист"),
+            entries=tuple(entries),
+            total_count=total_count,
+            truncated=truncated,
+        )
 
     def _list_subtitle_tracks_sync(self, url: str) -> list[SubtitleTrack]:
         clean_url = clean_single_video_url(url)
@@ -1158,90 +1241,6 @@ class Downloader:
         except Exception:
             self.cleanup_workdir(workdir)
             raise
-
-    def _check_playlist_limit(self, limit: int) -> None:
-        if limit < 1 or limit > 10:
-            raise ValueError("Playlist limit must be between 1 and 10")
-
-    def _download_playlist_audio_sync(
-        self,
-        url: str,
-        limit: int,
-        quality: str,
-        on_progress=None,
-        should_cancel=None,
-    ) -> list[DownloadResult]:
-        self._check_playlist_limit(limit)
-        if quality not in VALID_PLAYLIST_AUDIO_QUALITIES:
-            raise ValueError(f"Unsupported playlist audio quality: {quality}")
-        workdir = self.download_dir / uuid.uuid4().hex
-        workdir.mkdir(parents=True, exist_ok=True)
-        try:
-            validate_public_url(url, allow_private=self.allow_private_urls)
-            opts = {
-                **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
-                "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
-                "format": f"bestaudio[abr<={quality}]/bestaudio/best",
-                "noplaylist": False,
-                "playlist_items": f"1-{limit}",
-                "ignoreerrors": True,
-                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": quality,
-                }],
-            }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-            title = info.get("title") or info.get("playlist_title") or "playlist"
-            files = sorted(workdir.glob("*.mp3"))
-            if not files:
-                raise RuntimeError("Файлы плейлиста не были созданы")
-            for path in files:
-                self.assert_sendable(path)
-            return [DownloadResult(path, path.stem, "audio") for path in files[:limit]]
-        except Exception:
-            self.cleanup_workdir(workdir)
-            raise
-
-    def _download_playlist_video_sync(
-        self,
-        url: str,
-        limit: int,
-        quality: str,
-        on_progress=None,
-        should_cancel=None,
-    ) -> list[DownloadResult]:
-        self._check_playlist_limit(limit)
-        if quality not in VALID_VIDEO_QUALITIES:
-            raise ValueError(f"Unsupported playlist video quality: {quality}")
-        workdir = self.download_dir / uuid.uuid4().hex
-        workdir.mkdir(parents=True, exist_ok=True)
-        try:
-            validate_public_url(url, allow_private=self.allow_private_urls)
-            opts = {
-                **_base_opts(self.proxy_url, self.concurrent_fragments, self.use_aria2c),
-                "outtmpl": str(workdir / "%(playlist_index)03d - %(title).120s.%(ext)s"),
-                "format": self._video_format(quality),
-                "merge_output_format": "mp4",
-                "noplaylist": False,
-                "playlist_items": f"1-{limit}",
-                "ignoreerrors": True,
-                "progress_hooks": [make_progress_hook(on_progress, should_cancel)],
-            }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-            files = sorted(workdir.glob("*.mp4"))
-            if not files:
-                raise RuntimeError("Видео плейлиста не были созданы")
-            for path in files:
-                self.assert_sendable(path)
-            return [DownloadResult(path, path.stem, "video") for path in files[:limit]]
-        except Exception:
-            self.cleanup_workdir(workdir)
-            raise
-
 
 async def cleanup_stale_downloads_loop(
     downloader: Downloader,

@@ -111,7 +111,7 @@ The current MVP includes:
 - progress/status messages;
 - `/status` and `/cancel`;
 - video trimming;
-- limited playlist downloads;
+- regular YouTube playlists and bounded YouTube Mix downloads with immediate per-file delivery;
 - max file size guard;
 - systemd deployment script for Raspberry Pi;
 - basic tests for helper functions.

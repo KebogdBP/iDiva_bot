@@ -22,6 +22,8 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("YTDLP_USE_ARIA2C", "1")
     monkeypatch.setenv("ALLOW_PRIVATE_URLS", "1")
     monkeypatch.setenv("MAX_CONCURRENT_JOBS", "3")
+    monkeypatch.setenv("MAX_PLAYLIST_AUDIO_ITEMS", "40")
+    monkeypatch.setenv("MAX_PLAYLIST_VIDEO_ITEMS", "12")
 
     settings = get_settings()
 
@@ -45,6 +47,8 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.ytdlp_use_aria2c is True
     assert settings.allow_private_urls is True
     assert settings.max_concurrent_jobs == 3
+    assert settings.max_playlist_audio_items == 40
+    assert settings.max_playlist_video_items == 12
 
 
 def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:
