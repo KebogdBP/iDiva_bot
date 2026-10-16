@@ -179,6 +179,23 @@ async def finish_download_message(message: Message, user_id: int, text: str) -> 
         await message.edit_text(text)
 
 
+def media_download_error_text(action: str, error: Exception) -> str:
+    message = str(error).lower()
+    youtube_access_markers = (
+        "video unavailable",
+        "not available in your country",
+        "claimed content",
+        "sign in to confirm",
+        "geo-restricted",
+    )
+    if any(marker in message for marker in youtube_access_markers):
+        return (
+            f"Не смогла {action}: YouTube ограничил доступ к этому ролику "
+            "для текущего адреса сервера. Нужен другой VPN-регион."
+        )
+    return f"Не получилось {action}: {error}"
+
+
 def action_keyboard(
     is_playlist: bool = False,
     include_youtube_tools: bool = False,
@@ -1735,7 +1752,7 @@ async def run_video_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Video download failed")
-        await message.answer(f"Не получилось скачать видео: {exc}")
+        await message.answer(media_download_error_text("скачать видео", exc))
     finally:
         if result is not None:
             downloader.cleanup(result.path)
@@ -1779,7 +1796,7 @@ async def run_gif_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("GIF download failed")
-        await message.answer(f"Не получилось создать GIF: {exc}")
+        await message.answer(media_download_error_text("создать GIF", exc))
     finally:
         if result is not None:
             downloader.cleanup(result.path)
@@ -1843,7 +1860,7 @@ async def run_audio_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Audio download failed")
-        await message.answer(f"Не получилось скачать аудио: {exc}")
+        await message.answer(media_download_error_text("скачать аудио", exc))
     finally:
         if result is not None:
             downloader.cleanup(result.path)
