@@ -1,6 +1,7 @@
 import asyncio
 import html
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -148,6 +149,14 @@ def is_known_media_platform_url(url: str) -> bool:
 def is_youtube_url(url: str) -> bool:
     hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
     return any(hostname == host or hostname.endswith(f".{host}") for host in YOUTUBE_HOSTS)
+
+
+def _youtube_video_id(url: str) -> str:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if hostname == "youtu.be" or hostname.endswith(".youtu.be"):
+        return parsed.path.strip("/").split("/", 1)[0] or "unknown"
+    return dict(parse_qsl(parsed.query, keep_blank_values=True)).get("v") or "unknown"
 
 
 def youtube_collection_context(url: str) -> YouTubeCollectionContext | None:
@@ -413,6 +422,48 @@ class Downloader:
         self.allow_private_urls = allow_private_urls
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
+    def _extract_info_with_network_fallback(
+        self,
+        url: str,
+        opts: dict,
+        *,
+        download: bool,
+    ) -> tuple[dict, yt_dlp.YoutubeDL]:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=download), ydl
+        except yt_dlp.utils.DownloadError as exc:
+            if not self._should_retry_youtube_direct(url, opts, exc):
+                raise
+
+        direct_opts = dict(opts)
+        direct_opts.pop("proxy", None)
+        logging.warning(
+            "YouTube rejected the configured proxy; retrying without it for video %s",
+            _youtube_video_id(url),
+        )
+        with yt_dlp.YoutubeDL(direct_opts) as ydl:
+            return ydl.extract_info(url, download=download), ydl
+
+    def _should_retry_youtube_direct(
+        self,
+        url: str,
+        opts: dict,
+        error: yt_dlp.utils.DownloadError,
+    ) -> bool:
+        if not is_youtube_url(url) or not opts.get("proxy"):
+            return False
+        message = str(error).lower()
+        retryable_markers = (
+            "video unavailable",
+            "not available in your country",
+            "geo-restricted",
+            "sign in to confirm",
+            "unable to download webpage",
+            "http error 403",
+        )
+        return any(marker in message for marker in retryable_markers)
+
     async def analyze(self, url: str) -> MediaInfo:
         return await asyncio.to_thread(self._analyze_sync, url)
 
@@ -628,8 +679,7 @@ class Downloader:
             "extract_flat": "in_playlist",
             "noplaylist": False,
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        info, _ = self._extract_info_with_network_fallback(url, opts, download=False)
         entries = info.get("entries") if isinstance(info, dict) else None
         is_playlist = bool(entries)
         title = info.get("title") or info.get("playlist_title") or "Медиа"
@@ -649,8 +699,11 @@ class Downloader:
             "playlistend": limit + 1,
             "ignoreerrors": True,
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(collection_url, download=False)
+        info, _ = self._extract_info_with_network_fallback(
+            collection_url,
+            opts,
+            download=False,
+        )
         if not isinstance(info, dict):
             raise RuntimeError("Не удалось получить данные плейлиста")
 
@@ -696,8 +749,11 @@ class Downloader:
             "writesubtitles": True,
             "writeautomaticsub": True,
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(clean_url, download=False)
+        info, _ = self._extract_info_with_network_fallback(
+            clean_url,
+            opts,
+            download=False,
+        )
         return select_subtitle_tracks(info)
 
     def _download_subtitle_sync(
@@ -723,8 +779,11 @@ class Downloader:
                 "subtitleslangs": [track.language],
                 "subtitlesformat": "json3",
             }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(clean_url, download=True)
+            info, _ = self._extract_info_with_network_fallback(
+                clean_url,
+                opts,
+                download=True,
+            )
             if should_cancel and should_cancel():
                 raise DownloadCancelled("Загрузка отменена")
             files = sorted(
@@ -779,8 +838,11 @@ class Downloader:
                 "getcomments": True,
                 "extractor_args": {"youtube": youtube_args},
             }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(clean_url, download=False)
+            info, _ = self._extract_info_with_network_fallback(
+                clean_url,
+                opts,
+                download=False,
+            )
             if should_cancel and should_cancel():
                 raise DownloadCancelled("Загрузка отменена")
             comments = list(info.get("comments") or [])
@@ -812,9 +874,12 @@ class Downloader:
             clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(clean_url, download=True)
-                filename = self._prepared_video_path(workdir, ydl, info)
+            info, ydl = self._extract_info_with_network_fallback(
+                clean_url,
+                opts,
+                download=True,
+            )
+            filename = self._prepared_video_path(workdir, ydl, info)
             if trim and (trim.start is not None or trim.end is not None):
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
@@ -849,9 +914,12 @@ class Downloader:
             clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._video_download_opts(workdir, quality, on_progress, should_cancel)
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(clean_url, download=True)
-                filename = self._prepared_video_path(workdir, ydl, info)
+            info, ydl = self._extract_info_with_network_fallback(
+                clean_url,
+                opts,
+                download=True,
+            )
+            filename = self._prepared_video_path(workdir, ydl, info)
             if on_progress:
                 on_progress(ProgressSnapshot(stage="Конвертация в GIF"))
             gif_path = self._convert_video_to_gif(filename, trim, should_cancel)
@@ -1018,8 +1086,11 @@ class Downloader:
             clean_url = single_item_url(url)
             validate_public_url(clean_url, allow_private=self.allow_private_urls)
             opts = self._audio_download_opts(workdir, quality, on_progress, should_cancel)
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(clean_url, download=True)
+            info, _ = self._extract_info_with_network_fallback(
+                clean_url,
+                opts,
+                download=True,
+            )
             files = sorted(workdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
             if not files:
                 raise RuntimeError("Аудиофайл не был создан")

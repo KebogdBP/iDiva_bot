@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 
 import pytest
+import yt_dlp
 
 from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
@@ -368,6 +369,83 @@ def test_video_download_uses_quality_limited_format(
     assert captured_opts["playlistend"] == 1
     assert captured_opts["proxy"] == "http://127.0.0.1:10810"
     assert result.path.exists()
+
+
+def test_youtube_download_retries_direct_when_proxy_reports_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    attempts: list[str | None] = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            attempts.append(self.opts.get("proxy"))
+            if self.opts.get("proxy"):
+                raise yt_dlp.utils.DownloadError("ERROR: [youtube] abc: Video unavailable")
+            output = Path(
+                self.opts["outtmpl"]
+                .replace("%(title).120s", "Audio")
+                .replace("%(ext)s", "mp3")
+            )
+            output.write_bytes(b"audio")
+            return {"title": "Audio", "ext": "mp3"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(
+        str(tmp_path / "downloads"),
+        max_file_mb=2,
+        proxy_url="http://127.0.0.1:10810",
+    )
+
+    result = downloader._download_audio_sync(
+        "https://www.youtube.com/watch?v=abc",
+        "128",
+    )
+
+    assert attempts == ["http://127.0.0.1:10810", None]
+    assert result.path.read_bytes() == b"audio"
+
+
+def test_proxy_failure_does_not_bypass_proxy_for_other_sites(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    attempts: list[str | None] = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            attempts.append(self.opts.get("proxy"))
+            raise yt_dlp.utils.DownloadError("Video unavailable")
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(
+        str(tmp_path / "downloads"),
+        max_file_mb=2,
+        proxy_url="http://127.0.0.1:10810",
+    )
+
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        downloader._download_audio_sync("https://example.com/audio", "128")
+
+    assert attempts == ["http://127.0.0.1:10810"]
 
 
 def test_480p_prefers_single_telegram_compatible_stream(tmp_path: Path) -> None:
