@@ -67,7 +67,6 @@ downloader = Downloader(
     gif_max_seconds=settings.gif_max_seconds,
     gif_width=settings.gif_width,
     gif_fps=settings.gif_fps,
-    telegram_video_compatibility_mb=settings.telegram_video_preview_limit_mb,
     concurrent_fragments=settings.ytdlp_concurrent_fragments,
     use_aria2c=settings.ytdlp_use_aria2c,
     allow_private_urls=settings.allow_private_urls,

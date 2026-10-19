@@ -112,7 +112,6 @@ def test_send_or_share_result_sends_large_video_with_player(tmp_path: Path) -> N
         service.settings = replace(
             service.settings,
             telegram_upload_limit_mb=10,
-            telegram_video_preview_limit_mb=1,
             public_base_url="http://192.168.1.102:8088",
         )
         path = tmp_path / "large.mp4"

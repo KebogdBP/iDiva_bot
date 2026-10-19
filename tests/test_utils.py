@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 from pathlib import Path
@@ -510,7 +511,12 @@ def test_telegram_video_compatibility_accepts_h264_aac_mp4(
         stdout = """
         {
           "streams": [
-            {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"},
+            {
+              "codec_type": "video",
+              "codec_name": "h264",
+              "pix_fmt": "yuv420p",
+              "sample_aspect_ratio": "1:1"
+            },
             {"codec_type": "audio", "codec_name": "aac"}
           ]
         }
@@ -519,6 +525,44 @@ def test_telegram_video_compatibility_accepts_h264_aac_mp4(
     monkeypatch.setattr("app.downloader.subprocess.run", lambda *args, **kwargs: FakeCompleted())
 
     assert downloader._is_telegram_video_compatible(source) is True
+
+
+@pytest.mark.parametrize(
+    ("video_metadata", "reason"),
+    [
+        ({"sample_aspect_ratio": "16:9"}, "anamorphic pixels"),
+        ({"sample_aspect_ratio": "1:1", "tags": {"rotate": "90"}}, "rotation tag"),
+        (
+            {"sample_aspect_ratio": "1:1", "side_data_list": [{"rotation": -90}]},
+            "display matrix rotation",
+        ),
+        ({"sample_aspect_ratio": "1:1", "tags": {"rotate": "N/A"}}, "invalid rotation"),
+    ],
+)
+def test_telegram_video_compatibility_rejects_geometry_telegram_may_ignore(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    video_metadata: dict,
+    reason: str,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "video.mp4"
+    source.write_bytes(b"video")
+    video = {
+        "codec_type": "video",
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        **video_metadata,
+    }
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+        stdout = json.dumps({"streams": [video, {"codec_type": "audio", "codec_name": "aac"}]})
+
+    monkeypatch.setattr("app.downloader.subprocess.run", lambda *args, **kwargs: FakeCompleted())
+
+    assert downloader._is_telegram_video_compatible(source) is False, reason
 
 
 def test_ensure_telegram_video_compatible_reencodes_unsupported_video(
@@ -572,7 +616,7 @@ def test_ensure_telegram_video_compatible_reencodes_unsupported_video(
     assert ffmpeg_cmd[ffmpeg_cmd.index("-movflags") + 1] == "+faststart"
 
 
-def test_video_download_skips_telegram_prepare_for_large_direct_link_file(
+def test_video_download_checks_telegram_compatibility_regardless_of_file_size(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -596,21 +640,21 @@ def test_video_download_skips_telegram_prepare_for_large_direct_link_file(
         def prepare_filename(self, info):
             return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
 
-    def fail_prepare(self, *args, **kwargs):
-        raise AssertionError("large files should not be prepared for Telegram upload")
+    prepared_paths = []
+
+    def prepare(self, path, *args, **kwargs):
+        prepared_paths.append(path)
+        return path
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
-    monkeypatch.setattr(Downloader, "_ensure_telegram_video_compatible", fail_prepare)
-    downloader = Downloader(
-        str(tmp_path / "downloads"),
-        max_file_mb=10,
-        telegram_video_compatibility_mb=1,
-    )
+    monkeypatch.setattr(Downloader, "_ensure_telegram_video_compatible", prepare)
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
 
     result = downloader._download_video_sync("https://example.com/video", "best")
 
     assert result.path.exists()
     assert result.path.stat().st_size == 2 * 1024 * 1024
+    assert prepared_paths == [result.path]
 
 
 def test_audio_download_supports_compressed_mp3_quality(

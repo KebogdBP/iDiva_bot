@@ -16,7 +16,6 @@ class Settings:
     max_file_mb: int = 1900
     document_max_file_mb: int = 100
     telegram_upload_limit_mb: int = 49
-    telegram_video_preview_limit_mb: int = 49
     max_playlist_audio_items: int = 50
     max_playlist_video_items: int = 20
     default_audio_quality: str = "192"
@@ -82,7 +81,6 @@ def get_settings() -> Settings:
         max_file_mb=_int_env("MAX_FILE_MB", 1900),
         document_max_file_mb=_int_env("DOCUMENT_MAX_FILE_MB", 100),
         telegram_upload_limit_mb=_int_env("TELEGRAM_UPLOAD_LIMIT_MB", 1900 if telegram_api_base_url else 49),
-        telegram_video_preview_limit_mb=_int_env("TELEGRAM_VIDEO_PREVIEW_LIMIT_MB", 49),
         max_playlist_audio_items=_int_env("MAX_PLAYLIST_AUDIO_ITEMS", 50),
         max_playlist_video_items=_int_env("MAX_PLAYLIST_VIDEO_ITEMS", 20),
         default_audio_quality=os.getenv("DEFAULT_AUDIO_QUALITY", "192"),

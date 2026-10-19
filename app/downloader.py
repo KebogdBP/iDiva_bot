@@ -54,6 +54,15 @@ KNOWN_MEDIA_HOSTS = {
 }
 
 
+def _is_zero_rotation(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        return float(value) % 360 == 0
+    except (TypeError, ValueError):
+        return False
+
+
 class DownloadCancelled(RuntimeError):
     pass
 
@@ -405,7 +414,6 @@ class Downloader:
         gif_max_seconds: int = 20,
         gif_width: int = 480,
         gif_fps: int = 12,
-        telegram_video_compatibility_mb: int | None = None,
         concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
         use_aria2c: bool = False,
         allow_private_urls: bool = False,
@@ -416,7 +424,6 @@ class Downloader:
         self.gif_max_seconds = gif_max_seconds
         self.gif_width = gif_width
         self.gif_fps = gif_fps
-        self.telegram_video_compatibility_mb = telegram_video_compatibility_mb
         self.concurrent_fragments = concurrent_fragments
         self.use_aria2c = use_aria2c
         self.allow_private_urls = allow_private_urls
@@ -645,11 +652,6 @@ class Downloader:
 
     def _telegram_video_filter(self) -> str:
         return "scale=trunc(ih*dar/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p"
-
-    def _should_prepare_for_telegram(self, input_path: Path) -> bool:
-        if self.telegram_video_compatibility_mb is None:
-            return True
-        return input_path.stat().st_size <= self.telegram_video_compatibility_mb * 1024 * 1024
 
     def _audio_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         if quality not in VALID_AUDIO_QUALITIES:
@@ -884,7 +886,7 @@ class Downloader:
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
                 filename = self._trim_video_file(filename, trim, should_cancel)
-            elif self._should_prepare_for_telegram(filename):
+            else:
                 filename = self._ensure_telegram_video_compatible(filename, should_cancel, on_progress)
             self.assert_sendable(filename)
             return DownloadResult(filename, info.get("title", "video"), "video")
@@ -988,8 +990,14 @@ class Downloader:
             return False
         audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
         video_ok = video.get("codec_name") == "h264" and video.get("pix_fmt") in {"yuv420p", "yuvj420p"}
+        sample_aspect_ratio = video.get("sample_aspect_ratio")
+        geometry_ok = sample_aspect_ratio in {None, "1:1"}
+        rotation = video.get("tags", {}).get("rotate")
+        side_data = video.get("side_data_list") or []
+        rotations = [rotation, *(item.get("rotation") for item in side_data)]
+        rotation_ok = all(_is_zero_rotation(value) for value in rotations)
         audio_ok = audio is None or audio.get("codec_name") == "aac"
-        return video_ok and audio_ok
+        return video_ok and audio_ok and geometry_ok and rotation_ok
 
     def _ensure_telegram_video_compatible(self, input_path: Path, should_cancel=None, on_progress=None) -> Path:
         if should_cancel and should_cancel():
