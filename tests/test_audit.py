@@ -35,3 +35,20 @@ def test_audit_logger_writes_jsonl(tmp_path) -> None:
     assert event["username"] == "kebogd"
     assert event["chat_id"] == 100
     assert event["detail"] == {"file_name": "a.pdf"}
+
+
+def test_audit_logger_keeps_concurrent_events_as_valid_json_lines(tmp_path) -> None:
+    path = tmp_path / "audit.jsonl"
+    audit = AuditLogger(path)
+
+    async def write_events() -> None:
+        await asyncio.gather(*(
+            audit.log("media_download_finished", user=FakeUser(), detail={"index": index})
+            for index in range(100)
+        ))
+
+    asyncio.run(write_events())
+
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(events) == 100
+    assert {event["detail"]["index"] for event in events} == set(range(100))

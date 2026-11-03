@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -47,6 +48,7 @@ class AuditLogger:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.Lock()
 
     async def log(
         self,
@@ -68,5 +70,6 @@ class AuditLogger:
         await asyncio.to_thread(self._write, event)
 
     def _write(self, event: dict) -> None:
-        with self.path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with self._write_lock, self.path.open("a", encoding="utf-8") as file:
+            file.write(line)

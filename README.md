@@ -101,6 +101,19 @@ sudo journalctl -u media-downloader-bot -f
 sudo systemctl restart media-downloader-bot
 ```
 
+## Activity Audit
+
+The bot writes structured JSONL events to `logs/audit.jsonl`. A link visit is
+recorded when it is received, while every actual media operation records both
+`media_download_started` and `media_download_finished`. The completion event
+contains the Telegram user, media kind, selected quality, output title and
+size, trim range when applicable, delivery result, and a shared `operation_id`
+that connects it to the start event. Full source URLs and query parameters are
+not stored; only the source domain is retained.
+
+Playlist items, uploaded files, documents, subtitles, comments, failures, and
+cancellations use the same audit file through their dedicated events.
+
 ## Limits
 
 `MAX_FILE_MB` protects Telegram delivery from oversized files. `MAX_PLAYLIST_AUDIO_ITEMS` and `MAX_PLAYLIST_VIDEO_ITEMS` cap regular playlist queues so the server stays responsive. The defaults are 50 audio files and 20 video files; YouTube Mix is always explicitly limited to 10 or 20 files.

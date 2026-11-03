@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+import uuid
 from contextlib import suppress
 from pathlib import Path
 
@@ -160,6 +161,118 @@ async def audit_message(message: Message, action: str, *, status: str = "ok", de
 async def audit_callback(callback: CallbackQuery, action: str, *, status: str = "ok", detail: dict | None = None) -> None:
     chat = callback.message.chat if callback.message else None
     await audit.log(action, user=callback.from_user, chat=chat, status=status, detail=detail)
+
+
+def media_download_audit_detail(
+    operation_id: str,
+    *,
+    url: str,
+    kind: str,
+    quality: str,
+    trim: TrimRequest | None = None,
+    result: DownloadResult | None = None,
+    delivered: bool | None = None,
+    error: Exception | None = None,
+) -> dict:
+    detail = {
+        "operation_id": operation_id,
+        "url": url,
+        "kind": kind,
+        "quality": quality,
+        "trimmed": trim is not None,
+    }
+    if trim is not None:
+        detail.update({"trim_start": trim.start, "trim_end": trim.end})
+    if result is not None:
+        detail["title"] = result.title
+        with suppress(OSError):
+            detail["file_size"] = result.path.stat().st_size
+    if delivered is not None:
+        detail["delivered"] = delivered
+    if error is not None:
+        detail.update({"error_type": type(error).__name__, "error": str(error)[:500]})
+    return detail
+
+
+async def audit_media_download(
+    message: Message,
+    user,
+    action: str,
+    *,
+    status: str,
+    detail: dict,
+) -> None:
+    try:
+        await audit.log(action, user=user, chat=message.chat, status=status, detail=detail)
+    except Exception:
+        logging.exception(
+            "Audit write failed: action=%s operation_id=%s",
+            action,
+            detail.get("operation_id"),
+        )
+
+
+class MediaDownloadAudit:
+    def __init__(
+        self,
+        message: Message,
+        user,
+        *,
+        url: str,
+        kind: str,
+        quality: str,
+        trim: TrimRequest | None = None,
+    ) -> None:
+        self.message = message
+        self.user = user
+        self.operation_id = uuid.uuid4().hex
+        self.url = url
+        self.kind = kind
+        self.quality = quality
+        self.trim = trim
+
+    def detail(
+        self,
+        *,
+        result: DownloadResult | None = None,
+        delivered: bool | None = None,
+        error: Exception | None = None,
+    ) -> dict:
+        return media_download_audit_detail(
+            self.operation_id,
+            url=self.url,
+            kind=self.kind,
+            quality=self.quality,
+            trim=self.trim,
+            result=result,
+            delivered=delivered,
+            error=error,
+        )
+
+    async def started(self) -> None:
+        await audit_media_download(
+            self.message,
+            self.user,
+            "media_download_started",
+            status="started",
+            detail=self.detail(),
+        )
+
+    async def finished(
+        self,
+        status: str,
+        *,
+        result: DownloadResult | None = None,
+        delivered: bool | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        await audit_media_download(
+            self.message,
+            self.user,
+            "media_download_finished",
+            status=status,
+            detail=self.detail(result=result, delivered=delivered, error=error),
+        )
 
 
 async def update_status_message(message: Message, user_id: int) -> None:
@@ -1715,7 +1828,14 @@ async def download_video(callback: CallbackQuery) -> None:
     quality = callback.data.split(":", 1)[1]
     await callback.message.edit_text(download_started_text("Начала загрузку видео", "🎬"))
     await callback.answer()
-    await run_video_download(callback.message, callback.message, callback.from_user.id, url, quality)
+    await run_video_download(
+        callback.message,
+        callback.message,
+        callback.from_user.id,
+        url,
+        quality,
+        audit_user=callback.from_user,
+    )
 
 
 async def run_video_download(
@@ -1725,11 +1845,23 @@ async def run_video_download(
     url: str,
     quality: str,
     trim: TrimRequest | None = None,
+    *,
+    audit_user=None,
 ) -> None:
     result = None
     status_task = None
+    actor = audit_user or message.from_user
+    audit_event = MediaDownloadAudit(
+        message,
+        actor,
+        url=url,
+        kind="video",
+        quality=quality,
+        trim=trim,
+    )
     try:
         jobs.start(user_id, JobKind.VIDEO, f"видео {quality}")
+        await audit_event.started()
         status_task = asyncio.create_task(update_status_message(status_message, user_id))
         result = await downloader.download_video(
             url,
@@ -1739,18 +1871,27 @@ async def run_video_download(
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await audit_event.finished("cancelled", result=result)
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Файл готов. Загружаю в чат 📤")
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_event.finished(
+            "ok" if delivered else "error",
+            result=result,
+            delivered=delivered,
+        )
         await answer_done_if_delivered(
             message,
-            await delivery.send_or_share_result(message, result),
+            delivered,
             reuse_source=True,
         )
-    except DownloadCancelled:
+    except DownloadCancelled as exc:
+        await audit_event.finished("cancelled", error=exc)
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Video download failed")
+        await audit_event.finished("error", error=exc)
         await message.answer(media_download_error_text("скачать видео", exc))
     finally:
         if result is not None:
@@ -1769,11 +1910,23 @@ async def run_gif_download(
     url: str,
     quality: str,
     trim: TrimRequest,
+    *,
+    audit_user=None,
 ) -> None:
     result = None
     status_task = None
+    actor = audit_user or message.from_user
+    audit_event = MediaDownloadAudit(
+        message,
+        actor,
+        url=url,
+        kind="gif",
+        quality=quality,
+        trim=trim,
+    )
     try:
         jobs.start(user_id, JobKind.GIF, f"GIF {quality}")
+        await audit_event.started()
         status_task = asyncio.create_task(update_status_message(status_message, user_id))
         result = await downloader.download_gif(
             url,
@@ -1783,18 +1936,27 @@ async def run_gif_download(
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await audit_event.finished("cancelled", result=result)
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "GIF готов. Загружаю в чат 📤")
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_event.finished(
+            "ok" if delivered else "error",
+            result=result,
+            delivered=delivered,
+        )
         await answer_done_if_delivered(
             message,
-            await delivery.send_or_share_result(message, result),
+            delivered,
             reuse_source=True,
         )
-    except DownloadCancelled:
+    except DownloadCancelled as exc:
+        await audit_event.finished("cancelled", error=exc)
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("GIF download failed")
+        await audit_event.finished("error", error=exc)
         await message.answer(media_download_error_text("создать GIF", exc))
     finally:
         if result is not None:
@@ -1822,6 +1984,7 @@ async def download_audio(callback: CallbackQuery) -> None:
         callback.from_user.id,
         url,
         quality,
+        audit_user=callback.from_user,
     )
 
 
@@ -1832,12 +1995,24 @@ async def run_audio_download(
     url: str,
     quality: str,
     trim: TrimRequest | None = None,
+    *,
+    audit_user=None,
 ) -> None:
     result = None
     status_task = None
+    actor = audit_user or message.from_user
+    audit_event = MediaDownloadAudit(
+        message,
+        actor,
+        url=url,
+        kind="audio",
+        quality=quality,
+        trim=trim,
+    )
     try:
         label = f"аудио {quality}" + (" фрагмент" if trim else "")
         jobs.start(user_id, JobKind.AUDIO, label)
+        await audit_event.started()
         status_task = asyncio.create_task(update_status_message(status_message, user_id))
         result = await downloader.download_audio(
             url,
@@ -1847,18 +2022,27 @@ async def run_audio_download(
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await audit_event.finished("cancelled", result=result)
             await message.answer("Задача отменена.")
             return
         await finish_download_message(status_message, user_id, "Файл готов. Загружаю в чат 📤")
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_event.finished(
+            "ok" if delivered else "error",
+            result=result,
+            delivered=delivered,
+        )
         await answer_done_if_delivered(
             message,
-            await delivery.send_or_share_result(message, result),
+            delivered,
             reuse_source=True,
         )
-    except DownloadCancelled:
+    except DownloadCancelled as exc:
+        await audit_event.finished("cancelled", error=exc)
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Audio download failed")
+        await audit_event.finished("error", error=exc)
         await message.answer(media_download_error_text("скачать аудио", exc))
     finally:
         if result is not None:
@@ -1885,8 +2069,16 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
     result = None
     user_id = callback.from_user.id
     status_task = None
+    audit_event = MediaDownloadAudit(
+        callback.message,
+        callback.from_user,
+        url=item.url,
+        kind="direct_audio",
+        quality="original",
+    )
     try:
         jobs.start(user_id, JobKind.DIRECT_AUDIO, "аудиофайл")
+        await audit_event.started()
         status_task = asyncio.create_task(update_status_message(callback.message, user_id))
         result = await downloader.download_direct_audio(
             item,
@@ -1894,14 +2086,23 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
             should_cancel=lambda: jobs.is_cancelled(user_id),
         )
         if jobs.get(user_id) and jobs.get(user_id).status == JobStatus.CANCELLED:
+            await audit_event.finished("cancelled", result=result)
             await callback.message.answer("Задача отменена.")
             return
         await finish_download_message(callback.message, user_id, "Файл готов. Загружаю в чат 📤")
-        await answer_done_if_delivered(callback.message, await delivery.send_or_share_result(callback.message, result))
-    except DownloadCancelled:
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_event.finished(
+            "ok" if delivered else "error",
+            result=result,
+            delivered=delivered,
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except DownloadCancelled as exc:
+        await audit_event.finished("cancelled", error=exc)
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Direct audio download failed")
+        await audit_event.finished("error", error=exc)
         await callback.message.answer(f"Не получилось скачать файл: {exc}")
     finally:
         if result is not None:
