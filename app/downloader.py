@@ -15,7 +15,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import yt_dlp
 import requests
-from yt_dlp.extractor.vk import VKIE
+from yt_dlp.extractor.common import InfoExtractor
 
 from .audio_parser import DirectAudioFile, find_direct_audio_links, make_requests_proxies
 from .jobs import ProgressSnapshot
@@ -80,16 +80,19 @@ def _normalize_vk_player_metadata(value: object) -> object:
 
 
 def _install_vk_subtitle_metadata_workaround() -> None:
-    """Apply the VK-only workaround once for every yt-dlp extraction path."""
-    if getattr(VKIE, "_diva_handles_unnamed_subtitles", False):
+    """Apply the VK-only workaround to regular and lazy yt-dlp extractors."""
+    if getattr(InfoExtractor, "_diva_handles_unnamed_vk_subtitles", False):
         return
-    original_parse_json = VKIE._parse_json
+    original_parse_json = InfoExtractor._parse_json
 
     def parse_json_with_safe_subtitles(self, *args, **kwargs):
-        return _normalize_vk_player_metadata(original_parse_json(self, *args, **kwargs))
+        value = original_parse_json(self, *args, **kwargs)
+        if self.ie_key() == "VK":
+            return _normalize_vk_player_metadata(value)
+        return value
 
-    VKIE._parse_json = parse_json_with_safe_subtitles
-    VKIE._diva_handles_unnamed_subtitles = True
+    InfoExtractor._parse_json = parse_json_with_safe_subtitles
+    InfoExtractor._diva_handles_unnamed_vk_subtitles = True
 
 
 _install_vk_subtitle_metadata_workaround()

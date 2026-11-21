@@ -6,7 +6,6 @@ import time
 
 import pytest
 import yt_dlp
-from yt_dlp.extractor.vk import VKIE
 
 from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
@@ -31,7 +30,7 @@ from app.downloader import (
 )
 
 
-def test_vk_extractor_accepts_subtitle_without_title() -> None:
+def test_youtube_dl_vk_extractor_accepts_subtitle_without_title() -> None:
     player_json = json.dumps({
         "params": [{
             "subs": [{
@@ -42,9 +41,25 @@ def test_vk_extractor_accepts_subtitle_without_title() -> None:
         }],
     })
 
-    parsed = VKIE()._parse_json(player_json, "video-id")
+    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+        extractor = ydl.get_info_extractor("VK")
+        parsed = extractor._parse_json(player_json, "video-id")
 
     assert parsed["params"][0]["subs"][0]["title"] == ".srt"
+
+
+def test_vk_subtitle_workaround_does_not_change_other_extractors() -> None:
+    player_json = json.dumps({
+        "params": [{
+            "subs": [{"title": None}],
+        }],
+    })
+
+    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+        extractor = ydl.get_info_extractor("Youtube")
+        parsed = extractor._parse_json(player_json, "video-id")
+
+    assert parsed["params"][0]["subs"][0]["title"] is None
 
 
 def test_extract_first_url() -> None:
