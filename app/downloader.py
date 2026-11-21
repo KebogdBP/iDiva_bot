@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import yt_dlp
 import requests
+from yt_dlp.extractor.vk import VKIE
 
 from .audio_parser import DirectAudioFile, find_direct_audio_links, make_requests_proxies
 from .jobs import ProgressSnapshot
@@ -52,6 +53,46 @@ KNOWN_MEDIA_HOSTS = {
     "youtu.be",
     "youtube.com",
 }
+
+
+def _normalize_vk_player_metadata(value: object) -> object:
+    """Make malformed optional VK subtitle metadata safe for yt-dlp.
+
+    Some VK videos expose subtitle entries with ``"title": null``.  The VK
+    extractor in yt-dlp assumes that the title is always a string and calls
+    ``split`` on it before it returns the video formats.  Consequently, an
+    unused broken subtitle entry can prevent the video itself from being
+    downloaded.  A neutral filename is sufficient because yt-dlp only uses
+    this field to infer the optional subtitle extension.
+    """
+    if not isinstance(value, dict):
+        return value
+    params = value.get("params")
+    if not isinstance(params, list) or not params or not isinstance(params[0], dict):
+        return value
+    subtitles = params[0].get("subs")
+    if not isinstance(subtitles, list):
+        return value
+    for subtitle in subtitles:
+        if isinstance(subtitle, dict) and not subtitle.get("title"):
+            subtitle["title"] = ".srt"
+    return value
+
+
+def _install_vk_subtitle_metadata_workaround() -> None:
+    """Apply the VK-only workaround once for every yt-dlp extraction path."""
+    if getattr(VKIE, "_diva_handles_unnamed_subtitles", False):
+        return
+    original_parse_json = VKIE._parse_json
+
+    def parse_json_with_safe_subtitles(self, *args, **kwargs):
+        return _normalize_vk_player_metadata(original_parse_json(self, *args, **kwargs))
+
+    VKIE._parse_json = parse_json_with_safe_subtitles
+    VKIE._diva_handles_unnamed_subtitles = True
+
+
+_install_vk_subtitle_metadata_workaround()
 
 
 def _is_zero_rotation(value: object) -> bool:

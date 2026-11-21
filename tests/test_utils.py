@@ -6,6 +6,7 @@ import time
 
 import pytest
 import yt_dlp
+from yt_dlp.extractor.vk import VKIE
 
 from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
@@ -28,6 +29,22 @@ from app.downloader import (
     youtube_collection_context,
     youtube_collection_url,
 )
+
+
+def test_vk_extractor_accepts_subtitle_without_title() -> None:
+    player_json = json.dumps({
+        "params": [{
+            "subs": [{
+                "lang": "ru",
+                "title": None,
+                "url": "https://example.com/subtitle.srt",
+            }],
+        }],
+    })
+
+    parsed = VKIE()._parse_json(player_json, "video-id")
+
+    assert parsed["params"][0]["subs"][0]["title"] == ".srt"
 
 
 def test_extract_first_url() -> None:
