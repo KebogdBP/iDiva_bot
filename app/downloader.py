@@ -65,17 +65,26 @@ def _normalize_vk_player_metadata(value: object) -> object:
     downloaded.  A neutral filename is sufficient because yt-dlp only uses
     this field to infer the optional subtitle extension.
     """
+    if isinstance(value, list):
+        for item in value:
+            _normalize_vk_player_metadata(item)
+        return value
     if not isinstance(value, dict):
         return value
+
     params = value.get("params")
-    if not isinstance(params, list) or not params or not isinstance(params[0], dict):
-        return value
-    subtitles = params[0].get("subs")
-    if not isinstance(subtitles, list):
-        return value
-    for subtitle in subtitles:
-        if isinstance(subtitle, dict) and not subtitle.get("title"):
-            subtitle["title"] = ".srt"
+    if isinstance(params, list) and params and isinstance(params[0], dict):
+        subtitles = params[0].get("subs")
+        if isinstance(subtitles, list):
+            for subtitle in subtitles:
+                if isinstance(subtitle, dict) and not subtitle.get("title"):
+                    subtitle["title"] = ".srt"
+
+    # VK can return the player object either as parsed inline JavaScript or
+    # nested inside the JSON payload of al_video.php.  Walk the JSON-shaped
+    # response so both representations receive the same narrow repair.
+    for item in value.values():
+        _normalize_vk_player_metadata(item)
     return value
 
 
@@ -84,6 +93,7 @@ def _install_vk_subtitle_metadata_workaround() -> None:
     if getattr(InfoExtractor, "_diva_handles_unnamed_vk_subtitles", False):
         return
     original_parse_json = InfoExtractor._parse_json
+    original_download_json = InfoExtractor._download_json
 
     def parse_json_with_safe_subtitles(self, *args, **kwargs):
         value = original_parse_json(self, *args, **kwargs)
@@ -91,7 +101,14 @@ def _install_vk_subtitle_metadata_workaround() -> None:
             return _normalize_vk_player_metadata(value)
         return value
 
+    def download_json_with_safe_subtitles(self, *args, **kwargs):
+        value = original_download_json(self, *args, **kwargs)
+        if self.ie_key() == "VK":
+            return _normalize_vk_player_metadata(value)
+        return value
+
     InfoExtractor._parse_json = parse_json_with_safe_subtitles
+    InfoExtractor._download_json = download_json_with_safe_subtitles
     InfoExtractor._diva_handles_unnamed_vk_subtitles = True
 
 
