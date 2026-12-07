@@ -608,11 +608,24 @@ def uploaded_media_summary(info: UploadedMediaInfo) -> str:
 
 def direct_audio_keyboard(files: list) -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton(text=f"🎵 {i + 1}. {item.title[:40]}", callback_data=f"direct:{i}")]
+        [
+            InlineKeyboardButton(
+                text=f"🎵 {i + 1}. {_compact_track_title(item.title)}",
+                callback_data=f"direct:{i}",
+            )
+        ]
         for i, item in enumerate(files[:10])
     ]
     buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _compact_track_title(title: str, limit: int = 52) -> str:
+    normalized = " ".join(title.split())
+    if len(normalized) <= limit:
+        return normalized
+    tail_length = 18
+    return f"{normalized[: limit - tail_length - 1]}…{normalized[-tail_length:]}"
 
 
 async def show_direct_audio_choices(message: Message, user_id: int, url: str, *, fallback: bool = False) -> bool:

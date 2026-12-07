@@ -323,7 +323,7 @@ def test_direct_audio_parser_finds_and_deduplicates_links(monkeypatch: pytest.Mo
       <head><title>Album - Site</title></head>
       <body>
         <audio src="/media/song.mp3?token=1"></audio>
-        <a data-src="/media/song.mp3?token=2">same</a>
+        <a data-src="/media/song.mp3?token=2">Original Song</a>
         <script>source: "https://cdn.example.com/track.m4a"</script>
       </body>
     </html>
@@ -354,10 +354,61 @@ def test_direct_audio_parser_finds_and_deduplicates_links(monkeypatch: pytest.Mo
         "https://example.com/media/song.mp3?token=1",
         "https://cdn.example.com/track.m4a",
     ]
+    assert [file.title for file in files] == ["Original Song", "track"]
     assert captured_kwargs["proxies"] == {
         "http": "http://127.0.0.1:10810",
         "https": "http://127.0.0.1:10810",
     }
+
+
+def test_direct_audio_parser_uses_original_track_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    html = """
+    <html>
+      <head><title>Как жизнь прожил ты - fonki.pro</title></head>
+      <body>
+        <span
+          data-audio-file="/storage/music/Q04heRZSTiiTRI54YkFHFgWq6m8MueMD6hpCMU5B.mp3"
+          data-artist-name="Авана"
+          data-audio-name="Как жизнь прожил ты"
+        ></span>
+        <div
+          data-sp-src="/uploads/2016050613365024.mp3"
+          data-sp-name="Авана - Как жизнь прожил ты (минус) 0 - fonki.pro.mp3"
+        >
+          <div data-source="/uploads/2016050613365024.mp3"></div>
+        </div>
+        <div
+          data-sp-src="/uploads/2017042117492156.mp3"
+          data-sp-name="Авана - Как жизнь прожил ты (минус) 1 - fonki.pro.mp3"
+        ></div>
+      </body>
+    </html>
+    """
+
+    class FakeResponse:
+        text = html
+
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr("app.audio_parser.requests.get", lambda *args, **kwargs: FakeResponse())
+    monkeypatch.setattr(
+        "app.security.socket.getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, None, None, None, ("93.184.216.34", 443))],
+    )
+
+    files, _ = find_direct_audio_links("https://example.com/song")
+
+    assert [file.title for file in files] == [
+        "Авана — Как жизнь прожил ты",
+        "Авана - Как жизнь прожил ты (минус) 0",
+        "Авана - Как жизнь прожил ты (минус) 1",
+    ]
+    assert [file.filename for file in files] == [
+        "Авана — Как жизнь прожил ты.mp3",
+        "Авана - Как жизнь прожил ты (минус) 0.mp3",
+        "Авана - Как жизнь прожил ты (минус) 1.mp3",
+    ]
 
 
 def test_direct_audio_download_rejects_large_content_length(

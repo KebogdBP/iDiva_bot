@@ -5,6 +5,7 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "123456789:test-token"
 
 from app.bot import (  # noqa: E402
     audio_delivery_keyboard,
+    direct_audio_keyboard,
     document_keyboard,
     document_summary,
     image_action_keyboard,
@@ -15,6 +16,7 @@ from app.bot import (  # noqa: E402
     playlist_confirmation_keyboard,
     video_delivery_keyboard,
 )
+from app.audio_parser import DirectAudioFile  # noqa: E402
 from app.documents import DocumentInfo  # noqa: E402
 from app.downloader import YouTubeCollectionKind  # noqa: E402
 
@@ -38,6 +40,18 @@ def test_audio_delivery_menu_keeps_selected_quality_and_mode() -> None:
     assert "audio_full:192" in callbacks
     assert "audio_trim:192:a" in callbacks
     assert "audio_quality:192" in callbacks
+
+
+def test_direct_audio_keyboard_preserves_distinguishing_track_suffix() -> None:
+    title = "Очень длинное имя исполнителя — Очень длинное название песни (минус) 2"
+    markup = direct_audio_keyboard(
+        [DirectAudioFile("https://example.com/2.mp3", title, "track.mp3")]
+    )
+
+    button_text = markup.inline_keyboard[0][0].text
+    assert "Очень длинное имя" in button_text
+    assert "(минус) 2" in button_text
+    assert len(button_text) <= 60
 
 
 def test_regular_playlist_scope_offers_current_item_or_whole_playlist() -> None:
