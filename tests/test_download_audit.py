@@ -143,6 +143,11 @@ def test_failed_media_download_is_audited(monkeypatch) -> None:
     user_id = 904
     message = FakeMessage(user_id)
     captured_audit = FakeAudit()
+    support_messages: list[tuple[int, str, dict]] = []
+
+    class FakeBot:
+        async def send_message(self, chat_id: int, text: str, **kwargs) -> None:
+            support_messages.append((chat_id, text, kwargs))
 
     class FailingDownloader:
         async def download_audio(self, *args, **kwargs):
@@ -154,6 +159,8 @@ def test_failed_media_download_is_audited(monkeypatch) -> None:
     monkeypatch.setattr(bot_module, "audit", captured_audit)
     monkeypatch.setattr(bot_module, "downloader", FailingDownloader())
     monkeypatch.setattr(bot_module, "update_status_message", no_status_updates)
+    monkeypatch.setattr(bot_module, "settings", SimpleNamespace(support_chat_id=777))
+    monkeypatch.setattr(bot_module, "bot", FakeBot())
 
     asyncio.run(
         bot_module.run_audio_download(
@@ -168,6 +175,15 @@ def test_failed_media_download_is_audited(monkeypatch) -> None:
     assert [event["status"] for event in captured_audit.events] == ["started", "error"]
     assert captured_audit.events[-1]["detail"]["error_type"] == "RuntimeError"
     assert "source unavailable" in captured_audit.events[-1]["detail"]["error"]
+    assert len(support_messages) == 1
+    support_chat_id, support_text, support_options = support_messages[0]
+    assert support_chat_id == 777
+    assert "https://youtube.com/watch?v=failed" in support_text
+    assert "@user904" in support_text
+    assert "RuntimeError" in support_text
+    assert "source unavailable" not in support_text
+    assert support_options["disable_web_page_preview"] is True
+    assert "передала ссылку техподдержке" in message.answers[-1]
 
 
 def test_direct_audio_download_is_audited(monkeypatch, tmp_path: Path) -> None:

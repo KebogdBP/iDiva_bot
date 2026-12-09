@@ -23,6 +23,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("MAX_CONCURRENT_JOBS", "3")
     monkeypatch.setenv("MAX_PLAYLIST_AUDIO_ITEMS", "40")
     monkeypatch.setenv("MAX_PLAYLIST_VIDEO_ITEMS", "12")
+    monkeypatch.setenv("SUPPORT_CHAT_ID", "5275945091")
 
     settings = get_settings()
 
@@ -47,6 +48,15 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.max_concurrent_jobs == 3
     assert settings.max_playlist_audio_items == 40
     assert settings.max_playlist_video_items == 12
+    assert settings.support_chat_id == 5275945091
+
+
+def test_get_settings_rejects_invalid_support_chat_id(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test")
+    monkeypatch.setenv("SUPPORT_CHAT_ID", "not-a-chat")
+
+    with pytest.raises(RuntimeError, match="SUPPORT_CHAT_ID must be an integer"):
+        get_settings()
 
 
 def test_get_settings_reads_download_cleanup_options(monkeypatch) -> None:

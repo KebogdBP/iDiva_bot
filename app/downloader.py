@@ -27,8 +27,17 @@ TRAILING_URL_PUNCTUATION = ".,!?;:"
 VALID_VIDEO_QUALITIES = {"best", "1080", "720", "480"}
 VALID_AUDIO_QUALITIES = {"original", "320", "192", "128", "96", "64"}
 DEFAULT_CONCURRENT_FRAGMENTS = 4
+YOUTUBE_ANTIBOT_RETRY_DELAY_SECONDS = 5
 MAX_SUBTITLE_TRACKS = 20
 YOUTUBE_HOSTS = {"youtu.be", "youtube.com"}
+YOUTUBE_ANTIBOT_MARKERS = (
+    "sign in to confirm",
+    "confirm you're not a bot",
+)
+YOUTUBE_REGION_MARKERS = (
+    "not available in your country",
+    "geo-restricted",
+)
 AUDIO_UPLOAD_EXTENSIONS = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
 VIDEO_UPLOAD_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"}
 VIDEO_COMPRESSION_PROFILES = {
@@ -219,6 +228,16 @@ def is_known_media_platform_url(url: str) -> bool:
 def is_youtube_url(url: str) -> bool:
     hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
     return any(hostname == host or hostname.endswith(f".{host}") for host in YOUTUBE_HOSTS)
+
+
+def is_youtube_antibot_error(error: BaseException) -> bool:
+    message = str(error).casefold()
+    return any(marker in message for marker in YOUTUBE_ANTIBOT_MARKERS)
+
+
+def is_youtube_region_error(error: BaseException) -> bool:
+    message = str(error).casefold()
+    return any(marker in message for marker in YOUTUBE_REGION_MARKERS)
 
 
 def _youtube_video_id(url: str) -> str:
@@ -501,8 +520,24 @@ class Downloader:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=download), ydl
         except yt_dlp.utils.DownloadError as exc:
-            if not self._should_retry_youtube_direct(url, opts, exc):
-                raise
+            proxy_error = exc
+
+        if self._should_retry_youtube_same_proxy(url, opts, proxy_error):
+            logging.warning(
+                "YouTube requested anti-bot verification; retrying through the same proxy "
+                "after %ss for video %s",
+                YOUTUBE_ANTIBOT_RETRY_DELAY_SECONDS,
+                _youtube_video_id(url),
+            )
+            time.sleep(YOUTUBE_ANTIBOT_RETRY_DELAY_SECONDS)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    return ydl.extract_info(url, download=download), ydl
+            except yt_dlp.utils.DownloadError as exc:
+                proxy_error = exc
+
+        if not self._should_retry_youtube_direct(url, opts, proxy_error):
+            raise proxy_error
 
         direct_opts = dict(opts)
         direct_opts.pop("proxy", None)
@@ -512,6 +547,18 @@ class Downloader:
         )
         with yt_dlp.YoutubeDL(direct_opts) as ydl:
             return ydl.extract_info(url, download=download), ydl
+
+    def _should_retry_youtube_same_proxy(
+        self,
+        url: str,
+        opts: dict,
+        error: yt_dlp.utils.DownloadError,
+    ) -> bool:
+        return bool(
+            is_youtube_url(url)
+            and opts.get("proxy")
+            and is_youtube_antibot_error(error)
+        )
 
     def _should_retry_youtube_direct(
         self,
@@ -524,11 +571,10 @@ class Downloader:
         message = str(error).lower()
         retryable_markers = (
             "video unavailable",
-            "not available in your country",
-            "geo-restricted",
-            "sign in to confirm",
             "unable to download webpage",
             "http error 403",
+            *YOUTUBE_ANTIBOT_MARKERS,
+            *YOUTUBE_REGION_MARKERS,
         )
         return any(marker in message for marker in retryable_markers)
 

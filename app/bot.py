@@ -30,6 +30,8 @@ from .downloader import (
     cleanup_stale_downloads_loop,
     extract_first_url,
     is_explicit_playlist_url,
+    is_youtube_antibot_error,
+    is_youtube_region_error,
     is_youtube_url,
     parse_time_input,
     uploaded_media_kind,
@@ -265,13 +267,24 @@ class MediaDownloadAudit:
         result: DownloadResult | None = None,
         delivered: bool | None = None,
         error: Exception | None = None,
-    ) -> None:
+    ) -> bool:
         await audit_media_download(
             self.message,
             self.user,
             "media_download_finished",
             status=status,
             detail=self.detail(result=result, delivered=delivered, error=error),
+        )
+        if status != "error":
+            return False
+        return await notify_support_about_download_failure(
+            self.message,
+            self.user,
+            url=self.url,
+            kind=self.kind,
+            quality=self.quality,
+            operation_id=self.operation_id,
+            error=error,
         )
 
 
@@ -291,21 +304,85 @@ async def finish_download_message(message: Message, user_id: int, text: str) -> 
         await message.edit_text(text)
 
 
-def media_download_error_text(action: str, error: Exception) -> str:
-    message = str(error).lower()
-    youtube_access_markers = (
-        "video unavailable",
-        "not available in your country",
-        "claimed content",
-        "sign in to confirm",
-        "geo-restricted",
-    )
-    if any(marker in message for marker in youtube_access_markers):
-        return (
-            f"Не смогла {action}: YouTube ограничил доступ к этому ролику "
-            "для текущего адреса сервера. Нужен другой VPN-регион."
+def media_download_error_text(
+    action: str,
+    error: Exception,
+    *,
+    support_notified: bool = False,
+) -> str:
+    if is_youtube_antibot_error(error):
+        text = (
+            f"Не смогла {action}: YouTube временно проверяет запросы от сервера. "
+            "Я повторила загрузку через VPN, но пока не получилось. "
+            "Попробуй ещё раз немного позже 💜"
         )
-    return f"Не получилось {action}: {error}"
+    elif is_youtube_region_error(error):
+        text = (
+            f"Не смогла {action}: этот ролик недоступен в текущем VPN-регионе. "
+            "Для него нужен другой регион подключения."
+        )
+    elif any(
+        marker in str(error).casefold()
+        for marker in ("video unavailable", "claimed content")
+    ):
+        text = (
+            f"Не смогла {action}: YouTube сообщает, что этот ролик недоступен "
+            "или ограничен правообладателем."
+        )
+    else:
+        text = f"Не получилось {action}: {error}"
+    if support_notified:
+        text += "\n\nЯ уже передала ссылку техподдержке — мы всё проверим 🌷"
+    return text
+
+
+def _support_failure_category(error: Exception | None) -> str:
+    if error is None:
+        return "результат не удалось доставить в Telegram"
+    if is_youtube_antibot_error(error):
+        return "YouTube запросил временную антибот-проверку"
+    if is_youtube_region_error(error):
+        return "материал недоступен в текущем VPN-регионе"
+    message = str(error).casefold()
+    if "video unavailable" in message or "claimed content" in message:
+        return "материал недоступен или ограничен правообладателем"
+    return f"ошибка загрузки ({type(error).__name__})"
+
+
+async def notify_support_about_download_failure(
+    message: Message,
+    user,
+    *,
+    url: str,
+    kind: str,
+    quality: str,
+    operation_id: str,
+    error: Exception | None,
+) -> bool:
+    if settings.support_chat_id is None:
+        return False
+    username = f"@{user.username}" if getattr(user, "username", None) else "не указан"
+    chat_id = getattr(getattr(message, "chat", None), "id", "неизвестно")
+    text = (
+        "🚨 DIVA не смогла скачать материал\n\n"
+        f"Ссылка: {url}\n"
+        f"Тип: {kind}\n"
+        f"Качество: {quality}\n"
+        f"Пользователь: {username} (ID {getattr(user, 'id', 'неизвестно')})\n"
+        f"Чат ID: {chat_id}\n"
+        f"Операция: {operation_id}\n"
+        f"Причина: {_support_failure_category(error)}"
+    )
+    try:
+        await bot.send_message(
+            settings.support_chat_id,
+            text,
+            disable_web_page_preview=True,
+        )
+    except TelegramAPIError as exc:
+        logging.warning("Could not notify DIVA support: %s", type(exc).__name__)
+        return False
+    return True
 
 
 def action_keyboard(
@@ -1904,8 +1981,14 @@ async def run_video_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Video download failed")
-        await audit_event.finished("error", error=exc)
-        await message.answer(media_download_error_text("скачать видео", exc))
+        support_notified = await audit_event.finished("error", error=exc)
+        await message.answer(
+            media_download_error_text(
+                "скачать видео",
+                exc,
+                support_notified=support_notified,
+            )
+        )
     finally:
         if result is not None:
             downloader.cleanup(result.path)
@@ -1969,8 +2052,14 @@ async def run_gif_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("GIF download failed")
-        await audit_event.finished("error", error=exc)
-        await message.answer(media_download_error_text("создать GIF", exc))
+        support_notified = await audit_event.finished("error", error=exc)
+        await message.answer(
+            media_download_error_text(
+                "создать GIF",
+                exc,
+                support_notified=support_notified,
+            )
+        )
     finally:
         if result is not None:
             downloader.cleanup(result.path)
@@ -2055,8 +2144,14 @@ async def run_audio_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Audio download failed")
-        await audit_event.finished("error", error=exc)
-        await message.answer(media_download_error_text("скачать аудио", exc))
+        support_notified = await audit_event.finished("error", error=exc)
+        await message.answer(
+            media_download_error_text(
+                "скачать аудио",
+                exc,
+                support_notified=support_notified,
+            )
+        )
     finally:
         if result is not None:
             downloader.cleanup(result.path)
@@ -2115,8 +2210,14 @@ async def download_direct_audio(callback: CallbackQuery) -> None:
         await callback.message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Direct audio download failed")
-        await audit_event.finished("error", error=exc)
-        await callback.message.answer(f"Не получилось скачать файл: {exc}")
+        support_notified = await audit_event.finished("error", error=exc)
+        await callback.message.answer(
+            media_download_error_text(
+                "скачать файл",
+                exc,
+                support_notified=support_notified,
+            )
+        )
     finally:
         if result is not None:
             downloader.cleanup(result.path)

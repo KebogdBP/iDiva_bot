@@ -158,3 +158,6 @@ OUTBOUND_PROXY_URL=http://127.0.0.1:10810
 ```
 
 The same proxy is used for Telegram API calls, `yt-dlp`, and direct audio page requests.
+
+Set `SUPPORT_CHAT_ID` to a private Telegram chat ID when failed media downloads
+should send a safe diagnostic alert with the source URL to the project owner.

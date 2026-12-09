@@ -529,6 +529,53 @@ def test_youtube_download_retries_direct_when_proxy_reports_unavailable(
     assert result.path.read_bytes() == b"audio"
 
 
+def test_youtube_antibot_waits_and_retries_through_same_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    attempts: list[str | None] = []
+    delays: list[float] = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url: str, download: bool):
+            attempts.append(self.opts.get("proxy"))
+            if len(attempts) == 1:
+                raise yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+            output = Path(
+                self.opts["outtmpl"]
+                .replace("%(title).120s", "Audio")
+                .replace("%(ext)s", "mp3")
+            )
+            output.write_bytes(b"audio")
+            return {"title": "Audio", "ext": "mp3"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    monkeypatch.setattr("app.downloader.time.sleep", delays.append)
+    downloader = Downloader(
+        str(tmp_path / "downloads"),
+        max_file_mb=2,
+        proxy_url="http://127.0.0.1:10810",
+    )
+
+    result = downloader._download_audio_sync(
+        "https://www.youtube.com/watch?v=abc",
+        "128",
+    )
+
+    assert attempts == ["http://127.0.0.1:10810", "http://127.0.0.1:10810"]
+    assert delays == [5]
+    assert result.path.read_bytes() == b"audio"
+
+
 def test_proxy_failure_does_not_bypass_proxy_for_other_sites(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

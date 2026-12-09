@@ -10,6 +10,7 @@ load_dotenv()
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
+    support_chat_id: int | None = None
     telegram_api_base_url: str | None = None
     telegram_local_storage_root: str = "/var/lib/telegram-bot-api"
     download_dir: str = "downloads"
@@ -59,6 +60,19 @@ def _bool_env(name: str, default: bool) -> bool:
     return raw_value in {"1", "true", "yes", "y", "on"}
 
 
+def _optional_chat_id_env(name: str) -> int | None:
+    raw_value = os.getenv(name, "").strip()
+    if not raw_value:
+        return None
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer") from exc
+    if value == 0:
+        raise RuntimeError(f"{name} must not be zero")
+    return value
+
+
 def get_settings() -> Settings:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
@@ -75,6 +89,7 @@ def get_settings() -> Settings:
 
     return Settings(
         telegram_bot_token=token,
+        support_chat_id=_optional_chat_id_env("SUPPORT_CHAT_ID"),
         telegram_api_base_url=telegram_api_base_url,
         telegram_local_storage_root=telegram_local_storage_root,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
