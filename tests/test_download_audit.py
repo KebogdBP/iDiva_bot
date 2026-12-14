@@ -237,8 +237,12 @@ def test_vk_music_track_rejection_does_not_alert_support(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "target", "extension"),
-    [("audio", "flac", ".flac"), ("video", "webm", ".webm")],
+    ("kind", "target", "extension", "extract_audio", "expected_action"),
+    [
+        ("audio", "flac", ".flac", False, "uploaded_audio_convert"),
+        ("video", "webm", ".webm", False, "uploaded_video_convert"),
+        ("video", "mp3", ".mp3", True, "uploaded_video_extract_audio"),
+    ],
 )
 def test_uploaded_media_conversion_is_delivered_and_audited(
     monkeypatch,
@@ -246,6 +250,8 @@ def test_uploaded_media_conversion_is_delivered_and_audited(
     kind: str,
     target: str,
     extension: str,
+    extract_audio: bool,
+    expected_action: str,
 ) -> None:
     user_id = 950 if kind == "audio" else 951
     source = tmp_path / ("source.mp3" if kind == "audio" else "source.mp4")
@@ -253,7 +259,11 @@ def test_uploaded_media_conversion_is_delivered_and_audited(
     output = tmp_path / f"converted{extension}"
     message = FakeMessage(user_id=9999)
     callback = FakeCallback(user_id, message)
-    callback.data = f"media_{kind}_convert:{target}"
+    callback.data = (
+        f"media_video_extract_audio:{target}"
+        if extract_audio
+        else f"media_{kind}_convert:{target}"
+    )
     captured_audit = FakeAudit()
 
     class FakeDownloader:
@@ -271,14 +281,21 @@ def test_uploaded_media_conversion_is_delivered_and_audited(
     monkeypatch.setattr(bot_module, "answer_done_if_delivered", no_done_message)
     bot_module.pending_uploaded_media[user_id] = UploadedMediaInfo(source, source.name, kind)
     try:
-        asyncio.run(bot_module.process_uploaded_media_conversion(callback, kind))
+        asyncio.run(
+            bot_module.process_uploaded_media_conversion(
+                callback,
+                kind,
+                extract_audio=extract_audio,
+            )
+        )
     finally:
         bot_module.pending_uploaded_media.pop(user_id, None)
         bot_module.jobs.finish(user_id)
 
     assert callback.answered is True
-    assert "Начала конвертацию" in message.edits[-1]
-    assert captured_audit.events[-1]["action"] == f"uploaded_{kind}_convert"
+    expected_status = "Начала извлекать аудио" if extract_audio else "Начала конвертацию"
+    assert expected_status in message.edits[-1]
+    assert captured_audit.events[-1]["action"] == expected_action
     assert captured_audit.events[-1]["detail"]["format"] == target
     assert captured_audit.events[-1]["detail"]["delivered"] is True
 

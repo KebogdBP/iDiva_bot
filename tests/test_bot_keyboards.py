@@ -146,6 +146,9 @@ def test_uploaded_video_conversion_menu_offers_popular_formats() -> None:
         "media_video_convert:webm",
         "media_video_convert:mov",
         "media_video_convert:mkv",
+        "media_video_extract_audio:mp3",
+        "media_video_extract_audio:m4a",
+        "media_video_extract_audio:wav",
     }.issubset(callbacks)
     assert "media_video_convert_back" in callbacks
 

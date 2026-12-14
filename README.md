@@ -11,6 +11,7 @@ MVP Telegram bot for downloading video and audio through `yt-dlp`.
 - Compresses audio to MP3 128/96/64 kbps.
 - Accepts uploaded audio and video files for trimming, video-to-GIF conversion, compression, and format conversion.
 - Converts uploaded audio to MP3, WAV, M4A, FLAC, OGG, or OPUS and uploaded video to MP4, WebM, MOV, or MKV.
+- Extracts the audio track from an uploaded video as MP3, M4A, or WAV.
 - Accepts static JPEG, PNG, WebP, BMP, GIF, and TIFF images.
 - Converts images to PNG, JPEG, or WebP and offers light, balanced, or strong compression.
 - Finds direct MP3/M4A/OGG/WAV links on regular web pages.
@@ -52,6 +53,7 @@ Uploaded audio:
 
 Uploaded video:
   save / trim / compress / make GIF / convert to MP4, WebM, MOV, or MKV
+  extract audio to MP3, M4A, or WAV
 
 Playlist:
   current item / regular playlist

@@ -99,6 +99,7 @@ pending_uploaded_media: dict[int, UploadedMediaInfo] = {}
 pending_uploaded_media_steps: dict[int, dict] = {}
 pending_subtitle_tracks: dict[int, list[SubtitleTrack]] = {}
 pending_playlists: dict[int, PlaylistInfo] = {}
+VIDEO_AUDIO_EXTRACTION_FORMATS = frozenset({"mp3", "m4a", "wav"})
 
 
 def forget_user_state(user_id: int) -> None:
@@ -715,6 +716,11 @@ def uploaded_video_conversion_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🍎 MOV", callback_data="media_video_convert:mov"),
             InlineKeyboardButton(text="📦 MKV", callback_data="media_video_convert:mkv"),
         ],
+        [InlineKeyboardButton(text="🎧 MP3 · только звук", callback_data="media_video_extract_audio:mp3")],
+        [
+            InlineKeyboardButton(text="🍎 M4A · звук", callback_data="media_video_extract_audio:m4a"),
+            InlineKeyboardButton(text="〰️ WAV · звук", callback_data="media_video_extract_audio:wav"),
+        ],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="media_video_convert_back")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
@@ -1192,7 +1198,7 @@ async def show_uploaded_video_conversion_menu(callback: CallbackQuery) -> None:
         await callback.answer()
         return
     await callback.message.edit_text(
-        "🎬 В какой формат конвертировать видео?",
+        "🎬 Выбери формат видео или извлеки только звук:",
         reply_markup=uploaded_video_conversion_keyboard(),
     )
     await callback.answer()
@@ -1230,7 +1236,17 @@ async def convert_uploaded_video(callback: CallbackQuery) -> None:
     await process_uploaded_media_conversion(callback, "video")
 
 
-async def process_uploaded_media_conversion(callback: CallbackQuery, kind: str) -> None:
+@dp.callback_query(F.data.startswith("media_video_extract_audio:"))
+async def extract_uploaded_video_audio(callback: CallbackQuery) -> None:
+    await process_uploaded_media_conversion(callback, "video", extract_audio=True)
+
+
+async def process_uploaded_media_conversion(
+    callback: CallbackQuery,
+    kind: str,
+    *,
+    extract_audio: bool = False,
+) -> None:
     info = pending_uploaded_media.get(callback.from_user.id)
     label = "Аудиофайл" if kind == "audio" else "Видеофайл"
     if not info or info.kind != kind:
@@ -1239,19 +1255,33 @@ async def process_uploaded_media_conversion(callback: CallbackQuery, kind: str) 
         return
 
     target = callback.data.rsplit(":", 1)[1]
-    allowed_formats = AUDIO_CONVERSION_PROFILES if kind == "audio" else VIDEO_CONVERSION_PROFILES
+    if extract_audio:
+        allowed_formats = VIDEO_AUDIO_EXTRACTION_FORMATS
+    else:
+        allowed_formats = AUDIO_CONVERSION_PROFILES if kind == "audio" else VIDEO_CONVERSION_PROFILES
     if target not in allowed_formats:
         await callback.answer("Этот формат не поддерживается.", show_alert=True)
         return
 
-    await callback.message.edit_text(download_started_text(f"Начала конвертацию в {target.upper()}", "🔄"))
+    audit_action = "uploaded_video_extract_audio" if extract_audio else f"uploaded_{kind}_convert"
+    action_text = (
+        f"Начала извлекать аудио в {target.upper()}"
+        if extract_audio
+        else f"Начала конвертацию в {target.upper()}"
+    )
+    await callback.message.edit_text(download_started_text(action_text, "🔄"))
     await callback.answer()
     user_id = callback.from_user.id
     result = None
     try:
-        job_kind = JobKind.AUDIO if kind == "audio" else JobKind.VIDEO
-        jobs.start(user_id, job_kind, f"конвертация {kind} в {target.upper()}")
-        if kind == "audio":
+        job_kind = JobKind.AUDIO if kind == "audio" or extract_audio else JobKind.VIDEO
+        job_label = (
+            f"извлечение аудио в {target.upper()}"
+            if extract_audio
+            else f"конвертация {kind} в {target.upper()}"
+        )
+        jobs.start(user_id, job_kind, job_label)
+        if kind == "audio" or extract_audio:
             result = await downloader.convert_audio_file(
                 info.path,
                 target,
@@ -1266,14 +1296,14 @@ async def process_uploaded_media_conversion(callback: CallbackQuery, kind: str) 
         delivered = await delivery.send_or_share_result(callback.message, result)
         await audit_callback(
             callback,
-            f"uploaded_{kind}_convert",
+            audit_action,
             detail={"title": info.title, "format": target, "delivered": delivered},
         )
         await answer_done_if_delivered(callback.message, delivered)
     except DownloadCancelled:
         await audit_callback(
             callback,
-            f"uploaded_{kind}_convert",
+            audit_action,
             status="cancelled",
             detail={"title": info.title, "format": target},
         )
@@ -1282,11 +1312,12 @@ async def process_uploaded_media_conversion(callback: CallbackQuery, kind: str) 
         logging.exception("Uploaded %s conversion failed", kind)
         await audit_callback(
             callback,
-            f"uploaded_{kind}_convert",
+            audit_action,
             status="error",
             detail={"title": info.title, "format": target, "error": str(exc)},
         )
-        await callback.message.answer(f"Не получилось конвертировать файл: {exc}")
+        failure_action = "извлечь аудио" if extract_audio else "конвертировать файл"
+        await callback.message.answer(f"Не получилось {failure_action}: {exc}")
     finally:
         jobs.finish(user_id)
 
