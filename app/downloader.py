@@ -65,7 +65,7 @@ VIDEO_CONVERSION_PROFILES = {
     },
     "webm": {
         "extension": ".webm",
-        "args": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "5", "-c:a", "libopus", "-b:a", "128k"],
+        "args": ["-c:v", "libvpx", "-crf", "12", "-b:v", "2M", "-deadline", "realtime", "-cpu-used", "12", "-c:a", "libopus", "-b:a", "96k"],
     },
     "mov": {
         "extension": ".mov",

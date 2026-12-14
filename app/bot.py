@@ -1273,6 +1273,7 @@ async def process_uploaded_media_conversion(
     await callback.answer()
     user_id = callback.from_user.id
     result = None
+    status_task = None
     try:
         job_kind = JobKind.AUDIO if kind == "audio" or extract_audio else JobKind.VIDEO
         job_label = (
@@ -1281,6 +1282,14 @@ async def process_uploaded_media_conversion(
             else f"конвертация {kind} в {target.upper()}"
         )
         jobs.start(user_id, job_kind, job_label)
+        jobs.update_progress(user_id, ProgressSnapshot(stage=action_text, percent=None))
+        await audit_callback(
+            callback,
+            f"{audit_action}_started",
+            status="started",
+            detail={"title": info.title, "format": target},
+        )
+        status_task = asyncio.create_task(update_status_message(callback.message, user_id))
         if kind == "audio" or extract_audio:
             result = await downloader.convert_audio_file(
                 info.path,
@@ -1293,6 +1302,7 @@ async def process_uploaded_media_conversion(
                 target,
                 should_cancel=lambda: jobs.is_cancelled(user_id),
             )
+        await finish_download_message(callback.message, user_id, "Файл готов. Загружаю в чат 📤")
         delivered = await delivery.send_or_share_result(callback.message, result)
         await audit_callback(
             callback,
@@ -1320,6 +1330,10 @@ async def process_uploaded_media_conversion(
         await callback.message.answer(f"Не получилось {failure_action}: {exc}")
     finally:
         jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
 
 
 @dp.callback_query(F.data.startswith("media_audio_compress:"))

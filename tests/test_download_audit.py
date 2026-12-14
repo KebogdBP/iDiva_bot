@@ -294,7 +294,9 @@ def test_uploaded_media_conversion_is_delivered_and_audited(
 
     assert callback.answered is True
     expected_status = "Начала извлекать аудио" if extract_audio else "Начала конвертацию"
-    assert expected_status in message.edits[-1]
+    assert any(expected_status in text for text in message.edits)
+    assert captured_audit.events[0]["action"] == f"{expected_action}_started"
+    assert captured_audit.events[0]["status"] == "started"
     assert captured_audit.events[-1]["action"] == expected_action
     assert captured_audit.events[-1]["detail"]["format"] == target
     assert captured_audit.events[-1]["detail"]["delivered"] is True

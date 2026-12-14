@@ -1111,7 +1111,7 @@ def test_compress_video_file_builds_compatible_ffmpeg_command(
     ("target", "extension", "codec"),
     [
         ("mp4", ".mp4", "libx264"),
-        ("webm", ".webm", "libvpx-vp9"),
+        ("webm", ".webm", "libvpx"),
         ("mov", ".mov", "libx264"),
         ("mkv", ".mkv", "libx264"),
     ],
@@ -1150,6 +1150,10 @@ def test_convert_video_file_builds_aspect_safe_ffmpeg_command(
     )
     assert captured_cmd[captured_cmd.index("-pix_fmt") + 1] == "yuv420p"
     assert "0:a:0?" in captured_cmd
+    if target == "webm":
+        assert captured_cmd[captured_cmd.index("-deadline") + 1] == "realtime"
+        assert captured_cmd[captured_cmd.index("-cpu-used") + 1] == "12"
+        assert captured_cmd[captured_cmd.index("-b:v") + 1] == "2M"
 
 
 def test_convert_video_file_rejects_unknown_format(tmp_path: Path) -> None:
