@@ -7,6 +7,8 @@ from .file_share import FileShareStore, build_download_url, file_size_mb, format
 
 NEXT_ACTION_CALLBACK = "next:send_link"
 RETURN_TO_SOURCE_CALLBACK = "source:return"
+TELEGRAM_AUDIO_EXTENSIONS = {".m4a", ".mp3"}
+TELEGRAM_VIDEO_EXTENSIONS = {".mp4"}
 
 
 def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
@@ -53,7 +55,8 @@ class DeliveryService:
             )
 
         try:
-            if result.kind == "video":
+            suffix = result.path.suffix.lower()
+            if result.kind == "video" and suffix in TELEGRAM_VIDEO_EXTENSIONS:
                 try:
                     await message.answer_video(
                         FSInputFile(result.path),
@@ -64,7 +67,7 @@ class DeliveryService:
                     await message.answer_document(FSInputFile(result.path), caption=result.title)
             elif result.kind == "gif":
                 await message.answer_animation(FSInputFile(result.path), caption=result.title)
-            elif result.kind == "audio":
+            elif result.kind == "audio" and suffix in TELEGRAM_AUDIO_EXTENSIONS:
                 await message.answer_audio(FSInputFile(result.path), caption=result.title)
             else:
                 await message.answer_document(FSInputFile(result.path), caption=result.title)

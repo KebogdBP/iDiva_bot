@@ -14,6 +14,10 @@ from app.bot import (  # noqa: E402
     is_valid_media_choice,
     media_scope_keyboard,
     playlist_confirmation_keyboard,
+    uploaded_audio_conversion_keyboard,
+    uploaded_audio_keyboard,
+    uploaded_video_conversion_keyboard,
+    uploaded_video_keyboard,
     video_delivery_keyboard,
 )
 from app.audio_parser import DirectAudioFile  # noqa: E402
@@ -110,6 +114,40 @@ def test_image_compression_keyboard_offers_three_profiles() -> None:
     assert "image:compress:light" in callbacks
     assert "image:compress:balanced" in callbacks
     assert "image:compress:strong" in callbacks
+
+
+def test_uploaded_audio_menu_offers_conversion() -> None:
+    assert "media_audio_convert_menu" in callback_values(uploaded_audio_keyboard())
+
+
+def test_uploaded_audio_conversion_menu_offers_popular_formats() -> None:
+    callbacks = callback_values(uploaded_audio_conversion_keyboard())
+
+    assert {
+        "media_audio_convert:mp3",
+        "media_audio_convert:wav",
+        "media_audio_convert:m4a",
+        "media_audio_convert:flac",
+        "media_audio_convert:ogg",
+        "media_audio_convert:opus",
+    }.issubset(callbacks)
+    assert "media_audio_convert_back" in callbacks
+
+
+def test_uploaded_video_menu_offers_conversion() -> None:
+    assert "media_video_convert_menu" in callback_values(uploaded_video_keyboard())
+
+
+def test_uploaded_video_conversion_menu_offers_popular_formats() -> None:
+    callbacks = callback_values(uploaded_video_conversion_keyboard())
+
+    assert {
+        "media_video_convert:mp4",
+        "media_video_convert:webm",
+        "media_video_convert:mov",
+        "media_video_convert:mkv",
+    }.issubset(callbacks)
+    assert "media_video_convert_back" in callbacks
 
 
 def test_image_document_uses_image_actions_and_summary(tmp_path) -> None:

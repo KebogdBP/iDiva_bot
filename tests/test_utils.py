@@ -11,6 +11,7 @@ from app.audio_parser import find_direct_audio_links, make_requests_proxies
 from app.downloader import (
     DownloadCancelled,
     Downloader,
+    UnsupportedVkAudioTrack,
     _base_opts,
     clean_single_video_url,
     extract_first_url,
@@ -18,6 +19,7 @@ from app.downloader import (
     format_time,
     is_explicit_playlist_url,
     is_known_media_platform_url,
+    is_vk_audio_track_url,
     make_progress_hook,
     parse_time_input,
     safe_name,
@@ -95,6 +97,34 @@ def test_vk_subtitle_workaround_does_not_change_other_extractors() -> None:
 def test_extract_first_url() -> None:
     assert extract_first_url("go https://youtu.be/abc now") == "https://youtu.be/abc"
     assert extract_first_url("go https://youtu.be/abc, now") == "https://youtu.be/abc"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://vk.ru/audio-2001802533_147802533", True),
+        ("https://m.vk.com/audio12_34/?from=share", True),
+        ("https://vk.ru/video-2001802533_147802533", False),
+        ("https://vk.ru/audio-2001802533_147802533.mp3", False),
+        ("https://vk.ru.example/audio-2001802533_147802533", False),
+    ],
+)
+def test_vk_audio_track_url_matches_track_pages_only(url: str, expected: bool) -> None:
+    assert is_vk_audio_track_url(url) is expected
+
+
+def test_vk_audio_track_is_rejected_before_extraction(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("app.downloader.validate_public_url", lambda *args, **kwargs: None)
+
+    def unexpected_extractor(*args, **kwargs):
+        pytest.fail("A VK Music track page should not reach yt-dlp")
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", unexpected_extractor)
+    downloader = Downloader(str(tmp_path), max_file_mb=2)
+    with pytest.raises(UnsupportedVkAudioTrack, match="VK Музыке"):
+        downloader._download_audio_sync("https://vk.ru/audio-2001802533_147802533", "original")
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_clean_single_video_url_removes_playlist_parameters() -> None:
@@ -992,6 +1022,57 @@ def test_compress_audio_file_builds_ffmpeg_command(
     assert cmd[cmd.index("-b:a") + 1] == "96k"
 
 
+@pytest.mark.parametrize(
+    ("target", "extension", "codec"),
+    [
+        ("mp3", ".mp3", "libmp3lame"),
+        ("wav", ".wav", "pcm_s16le"),
+        ("m4a", ".m4a", "aac"),
+        ("flac", ".flac", "flac"),
+        ("ogg", ".ogg", "libvorbis"),
+        ("opus", ".opus", "libopus"),
+    ],
+)
+def test_convert_audio_file_builds_safe_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    extension: str,
+    codec: str,
+) -> None:
+    source = tmp_path / "source.aac"
+    source.write_bytes(b"audio")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"converted")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._convert_audio_file_sync(source, target)
+
+    assert result.kind == "audio"
+    assert result.path.name == f"source_converted_{target}{extension}"
+    assert captured_cmd[captured_cmd.index("-c:a") + 1] == codec
+    assert captured_cmd[captured_cmd.index("-map") + 1] == "0:a:0"
+    assert "-vn" in captured_cmd
+
+
+def test_convert_audio_file_rejects_unknown_format(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+
+    with pytest.raises(ValueError, match="Unsupported audio conversion format"):
+        downloader._convert_audio_file_sync(tmp_path / "source.mp3", "exe")
+
+
 def test_compress_video_file_builds_compatible_ffmpeg_command(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1024,6 +1105,58 @@ def test_compress_video_file_builds_compatible_ffmpeg_command(
     assert cmd[cmd.index("-pix_fmt") + 1] == "yuv420p"
     assert cmd[cmd.index("-b:a") + 1] == "96k"
     assert cmd[cmd.index("-movflags") + 1] == "+faststart"
+
+
+@pytest.mark.parametrize(
+    ("target", "extension", "codec"),
+    [
+        ("mp4", ".mp4", "libx264"),
+        ("webm", ".webm", "libvpx-vp9"),
+        ("mov", ".mov", "libx264"),
+        ("mkv", ".mkv", "libx264"),
+    ],
+)
+def test_convert_video_file_builds_aspect_safe_ffmpeg_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    extension: str,
+    codec: str,
+) -> None:
+    source = tmp_path / "source.avi"
+    source.write_bytes(b"video")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"converted")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._convert_video_file_sync(source, target)
+
+    assert result.kind == "video"
+    assert result.path.name == f"source_converted_{target}{extension}"
+    assert captured_cmd[captured_cmd.index("-c:v") + 1] == codec
+    assert captured_cmd[captured_cmd.index("-vf") + 1] == (
+        "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1"
+    )
+    assert captured_cmd[captured_cmd.index("-pix_fmt") + 1] == "yuv420p"
+    assert "0:a:0?" in captured_cmd
+
+
+def test_convert_video_file_rejects_unknown_format(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+
+    with pytest.raises(ValueError, match="Unsupported video conversion format"):
+        downloader._convert_video_file_sync(tmp_path / "source.mp4", "exe")
 
 
 def test_compress_video_file_rejects_unknown_quality(tmp_path: Path) -> None:

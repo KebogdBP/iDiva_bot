@@ -92,6 +92,40 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
     asyncio.run(run())
 
 
+def test_converted_wav_is_sent_as_document(tmp_path: Path) -> None:
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        path = tmp_path / "converted.wav"
+        path.write_bytes(b"wave")
+        message = FakeMessage()
+        result = SimpleNamespace(path=path, title="Converted WAV", kind="audio")
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.audio_paths == []
+        assert message.document_paths == [path]
+
+    asyncio.run(run())
+
+
+def test_converted_webm_is_sent_as_document(tmp_path: Path) -> None:
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        path = tmp_path / "converted.webm"
+        path.write_bytes(b"webm")
+        message = FakeMessage()
+        result = SimpleNamespace(path=path, title="Converted WebM", kind="video")
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.video_paths == []
+        assert message.document_paths == [path]
+
+    asyncio.run(run())
+
+
 def test_done_message_can_offer_return_to_same_source() -> None:
     async def run() -> None:
         message = FakeMessage()

@@ -20,6 +20,7 @@ from .delivery import (
 )
 from .documents import DocumentInfo, DocumentService, is_document_url
 from .downloader import (
+    AUDIO_CONVERSION_PROFILES,
     DownloadCancelled,
     DownloadResult,
     Downloader,
@@ -27,15 +28,19 @@ from .downloader import (
     SubtitleTrack,
     TrimRequest,
     UploadedMediaInfo,
+    UnsupportedVkAudioTrack,
+    VK_AUDIO_TRACK_HELP,
     cleanup_stale_downloads_loop,
     extract_first_url,
     is_explicit_playlist_url,
+    is_vk_audio_track_url,
     is_youtube_antibot_error,
     is_youtube_region_error,
     is_youtube_url,
     parse_time_input,
     uploaded_media_kind,
     YouTubeCollectionKind,
+    VIDEO_CONVERSION_PROFILES,
     youtube_collection_context,
 )
 from .file_share import (
@@ -275,7 +280,7 @@ class MediaDownloadAudit:
             status=status,
             detail=self.detail(result=result, delivered=delivered, error=error),
         )
-        if status != "error":
+        if status != "error" or isinstance(error, UnsupportedVkAudioTrack):
             return False
         return await notify_support_about_download_failure(
             self.message,
@@ -310,7 +315,9 @@ def media_download_error_text(
     *,
     support_notified: bool = False,
 ) -> str:
-    if is_youtube_antibot_error(error):
+    if isinstance(error, UnsupportedVkAudioTrack):
+        text = str(error)
+    elif is_youtube_antibot_error(error):
         text = (
             f"Не смогла {action}: YouTube временно проверяет запросы от сервера. "
             "Я повторила загрузку через VPN, но пока не получилось. "
@@ -653,6 +660,7 @@ def is_image_filename(filename: str) -> bool:
 def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
+        [InlineKeyboardButton(text="🔄 Конвертировать", callback_data="media_audio_convert_menu")],
         [
             InlineKeyboardButton(text="🗜️ MP3 128", callback_data="media_audio_compress:128"),
             InlineKeyboardButton(text="🗜️ MP3 96", callback_data="media_audio_compress:96"),
@@ -666,6 +674,7 @@ def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
 def uploaded_video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
+        [InlineKeyboardButton(text="🔄 Конвертировать", callback_data="media_video_convert_menu")],
         [
             InlineKeyboardButton(text="🗜️ Сжать 720p", callback_data="media_video_compress:720"),
             InlineKeyboardButton(text="🗜️ Сжать 480p", callback_data="media_video_compress:480"),
@@ -673,6 +682,40 @@ def uploaded_video_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🗜️ Сжать 360p", callback_data="media_video_compress:360")],
         [InlineKeyboardButton(text="✂️ Обрезать фрагмент", callback_data="media_video_trim")],
         [InlineKeyboardButton(text="🎞️ Сделать GIF", callback_data="media_video_gif")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def uploaded_audio_conversion_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🎵 MP3", callback_data="media_audio_convert:mp3"),
+            InlineKeyboardButton(text="〰️ WAV", callback_data="media_audio_convert:wav"),
+        ],
+        [
+            InlineKeyboardButton(text="🍎 M4A", callback_data="media_audio_convert:m4a"),
+            InlineKeyboardButton(text="💎 FLAC", callback_data="media_audio_convert:flac"),
+        ],
+        [
+            InlineKeyboardButton(text="🟢 OGG", callback_data="media_audio_convert:ogg"),
+            InlineKeyboardButton(text="🔊 OPUS", callback_data="media_audio_convert:opus"),
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="media_audio_convert_back")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def uploaded_video_conversion_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🎬 MP4", callback_data="media_video_convert:mp4"),
+            InlineKeyboardButton(text="🌐 WebM", callback_data="media_video_convert:webm"),
+        ],
+        [
+            InlineKeyboardButton(text="🍎 MOV", callback_data="media_video_convert:mov"),
+            InlineKeyboardButton(text="📦 MKV", callback_data="media_video_convert:mkv"),
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="media_video_convert_back")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -771,6 +814,15 @@ async def handle_text(message: Message) -> None:
         return
 
     await audit_message(message, "url_received", detail={"url": url})
+    if is_vk_audio_track_url(url):
+        user_id = message.from_user.id
+        pending_urls.pop(user_id, None)
+        pending_playlists.pop(user_id, None)
+        pending_direct_audio.pop(user_id, None)
+        await audit_message(message, "url_rejected", status="unsupported", detail={"url": url, "reason": "vk_audio_track"})
+        await message.answer(VK_AUDIO_TRACK_HELP)
+        return
+
     if is_document_url(url):
         status = await message.answer("📄 Проверяю документ...")
         await handle_document_url(message, status, url)
@@ -1116,6 +1168,127 @@ async def save_uploaded_media(callback: CallbackQuery) -> None:
     delivered = await delivery.send_or_share_result(callback.message, result)
     await audit_callback(callback, "uploaded_media_save", detail={"title": info.title, "kind": info.kind, "delivered": delivered})
     await answer_done_if_delivered(callback.message, delivered)
+
+
+@dp.callback_query(F.data == "media_audio_convert_menu")
+async def show_uploaded_audio_conversion_menu(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "audio":
+        await callback.message.edit_text("Аудиофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(
+        "🎧 В какой формат конвертировать аудио?",
+        reply_markup=uploaded_audio_conversion_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "media_video_convert_menu")
+async def show_uploaded_video_conversion_menu(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "video":
+        await callback.message.edit_text("Видеофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(
+        "🎬 В какой формат конвертировать видео?",
+        reply_markup=uploaded_video_conversion_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "media_audio_convert_back")
+async def return_to_uploaded_audio_menu(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "audio":
+        await callback.message.edit_text("Аудиофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(uploaded_media_summary(info), reply_markup=uploaded_audio_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "media_video_convert_back")
+async def return_to_uploaded_video_menu(callback: CallbackQuery) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if not info or info.kind != "video":
+        await callback.message.edit_text("Видеофайл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    await callback.message.edit_text(uploaded_media_summary(info), reply_markup=uploaded_video_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("media_audio_convert:"))
+async def convert_uploaded_audio(callback: CallbackQuery) -> None:
+    await process_uploaded_media_conversion(callback, "audio")
+
+
+@dp.callback_query(F.data.startswith("media_video_convert:"))
+async def convert_uploaded_video(callback: CallbackQuery) -> None:
+    await process_uploaded_media_conversion(callback, "video")
+
+
+async def process_uploaded_media_conversion(callback: CallbackQuery, kind: str) -> None:
+    info = pending_uploaded_media.get(callback.from_user.id)
+    label = "Аудиофайл" if kind == "audio" else "Видеофайл"
+    if not info or info.kind != kind:
+        await callback.message.edit_text(f"{label} потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+
+    target = callback.data.rsplit(":", 1)[1]
+    allowed_formats = AUDIO_CONVERSION_PROFILES if kind == "audio" else VIDEO_CONVERSION_PROFILES
+    if target not in allowed_formats:
+        await callback.answer("Этот формат не поддерживается.", show_alert=True)
+        return
+
+    await callback.message.edit_text(download_started_text(f"Начала конвертацию в {target.upper()}", "🔄"))
+    await callback.answer()
+    user_id = callback.from_user.id
+    result = None
+    try:
+        job_kind = JobKind.AUDIO if kind == "audio" else JobKind.VIDEO
+        jobs.start(user_id, job_kind, f"конвертация {kind} в {target.upper()}")
+        if kind == "audio":
+            result = await downloader.convert_audio_file(
+                info.path,
+                target,
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        else:
+            result = await downloader.convert_video_file(
+                info.path,
+                target,
+                should_cancel=lambda: jobs.is_cancelled(user_id),
+            )
+        delivered = await delivery.send_or_share_result(callback.message, result)
+        await audit_callback(
+            callback,
+            f"uploaded_{kind}_convert",
+            detail={"title": info.title, "format": target, "delivered": delivered},
+        )
+        await answer_done_if_delivered(callback.message, delivered)
+    except DownloadCancelled:
+        await audit_callback(
+            callback,
+            f"uploaded_{kind}_convert",
+            status="cancelled",
+            detail={"title": info.title, "format": target},
+        )
+        await callback.message.answer("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Uploaded %s conversion failed", kind)
+        await audit_callback(
+            callback,
+            f"uploaded_{kind}_convert",
+            status="error",
+            detail={"title": info.title, "format": target, "error": str(exc)},
+        )
+        await callback.message.answer(f"Не получилось конвертировать файл: {exc}")
+    finally:
+        jobs.finish(user_id)
 
 
 @dp.callback_query(F.data.startswith("media_audio_compress:"))

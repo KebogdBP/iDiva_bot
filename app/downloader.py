@@ -30,6 +30,11 @@ DEFAULT_CONCURRENT_FRAGMENTS = 4
 YOUTUBE_ANTIBOT_RETRY_DELAY_SECONDS = 5
 MAX_SUBTITLE_TRACKS = 20
 YOUTUBE_HOSTS = {"youtu.be", "youtube.com"}
+VK_TRACK_HOSTS = {"vk.com", "vk.ru", "m.vk.com", "m.vk.ru", "www.vk.com", "www.vk.ru"}
+VK_AUDIO_TRACK_HELP = (
+    "Это ссылка на трек в VK Музыке. DIVA пока не может скачать аудио с такой страницы. "
+    "Пришли аудиофайл или прямую ссылку на аудиофайл."
+)
 YOUTUBE_ANTIBOT_MARKERS = (
     "sign in to confirm",
     "confirm you're not a bot",
@@ -44,6 +49,32 @@ VIDEO_COMPRESSION_PROFILES = {
     "720": {"height": 720, "crf": 26, "audio_bitrate": "128k"},
     "480": {"height": 480, "crf": 28, "audio_bitrate": "96k"},
     "360": {"height": 360, "crf": 30, "audio_bitrate": "64k"},
+}
+AUDIO_CONVERSION_PROFILES = {
+    "mp3": {"extension": ".mp3", "args": ["-c:a", "libmp3lame", "-b:a", "192k"]},
+    "wav": {"extension": ".wav", "args": ["-c:a", "pcm_s16le"]},
+    "m4a": {"extension": ".m4a", "args": ["-c:a", "aac", "-b:a", "192k"]},
+    "flac": {"extension": ".flac", "args": ["-c:a", "flac"]},
+    "ogg": {"extension": ".ogg", "args": ["-c:a", "libvorbis", "-q:a", "5"]},
+    "opus": {"extension": ".opus", "args": ["-c:a", "libopus", "-b:a", "128k"]},
+}
+VIDEO_CONVERSION_PROFILES = {
+    "mp4": {
+        "extension": ".mp4",
+        "args": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"],
+    },
+    "webm": {
+        "extension": ".webm",
+        "args": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "5", "-c:a", "libopus", "-b:a", "128k"],
+    },
+    "mov": {
+        "extension": ".mov",
+        "args": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"],
+    },
+    "mkv": {
+        "extension": ".mkv",
+        "args": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "160k"],
+    },
 }
 KNOWN_MEDIA_HOSTS = {
     "facebook.com",
@@ -137,6 +168,10 @@ class DownloadCancelled(RuntimeError):
     pass
 
 
+class UnsupportedVkAudioTrack(RuntimeError):
+    pass
+
+
 class YouTubeCollectionKind(StrEnum):
     PLAYLIST = "playlist"
     MIX = "mix"
@@ -223,6 +258,12 @@ def clean_single_video_url(url: str) -> str:
 def is_known_media_platform_url(url: str) -> bool:
     hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
     return any(hostname == host or hostname.endswith(f".{host}") for host in KNOWN_MEDIA_HOSTS)
+
+
+def is_vk_audio_track_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").rstrip(".")
+    return hostname in VK_TRACK_HOSTS and re.fullmatch(r"/audio-?[0-9]+_[0-9]+/?", parsed.path) is not None
 
 
 def is_youtube_url(url: str) -> bool:
@@ -516,6 +557,8 @@ class Downloader:
         *,
         download: bool,
     ) -> tuple[dict, yt_dlp.YoutubeDL]:
+        if is_vk_audio_track_url(url):
+            raise UnsupportedVkAudioTrack(VK_AUDIO_TRACK_HELP)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=download), ydl
@@ -642,6 +685,9 @@ class Downloader:
     async def compress_audio_file(self, input_path: Path, quality: str, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._compress_audio_file_sync, input_path, quality, should_cancel)
 
+    async def convert_audio_file(self, input_path: Path, target: str, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._convert_audio_file_sync, input_path, target, should_cancel)
+
     async def trim_audio_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._trim_audio_file_sync, input_path, trim, should_cancel)
 
@@ -660,6 +706,9 @@ class Downloader:
             quality,
             should_cancel,
         )
+
+    async def convert_video_file(self, input_path: Path, target: str, should_cancel=None) -> DownloadResult:
+        return await asyncio.to_thread(self._convert_video_file_sync, input_path, target, should_cancel)
 
     async def convert_video_file_to_gif(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._convert_uploaded_video_to_gif_sync, input_path, trim, should_cancel)
@@ -1322,6 +1371,106 @@ class Downloader:
             raise DownloadCancelled("Загрузка отменена")
         self.assert_sendable(output_path)
         return DownloadResult(output_path, output_path.name, "video")
+
+    def _convert_audio_file_sync(
+        self,
+        input_path: Path,
+        target: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        profile = AUDIO_CONVERSION_PROFILES.get(target)
+        if profile is None:
+            raise ValueError(f"Unsupported audio conversion format: {target}")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+
+        output_path = input_path.with_name(
+            f"{input_path.stem}_converted_{target}{profile['extension']}"
+        )
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-map",
+            "0:a:0",
+            "-vn",
+            *profile["args"],
+            "-y",
+            str(output_path),
+        ]
+        self._run_uploaded_media_conversion(
+            cmd,
+            output_path,
+            "аудио",
+            should_cancel,
+        )
+        return DownloadResult(output_path, output_path.name, "audio")
+
+    def _convert_video_file_sync(
+        self,
+        input_path: Path,
+        target: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        profile = VIDEO_CONVERSION_PROFILES.get(target)
+        if profile is None:
+            raise ValueError(f"Unsupported video conversion format: {target}")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Загрузка отменена")
+
+        output_path = input_path.with_name(
+            f"{input_path.stem}_converted_{target}{profile['extension']}"
+        )
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1",
+            "-pix_fmt",
+            "yuv420p",
+            *profile["args"],
+            "-y",
+            str(output_path),
+        ]
+        self._run_uploaded_media_conversion(
+            cmd,
+            output_path,
+            "видео",
+            should_cancel,
+        )
+        return DownloadResult(output_path, output_path.name, "video")
+
+    def _run_uploaded_media_conversion(
+        self,
+        cmd: list[str],
+        output_path: Path,
+        media_label: str,
+        should_cancel=None,
+    ) -> None:
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            output_path.unlink(missing_ok=True)
+            details = (result.stderr or "unknown ffmpeg error").strip().splitlines()[-1]
+            raise RuntimeError(f"Не удалось конвертировать {media_label}: {details}")
+        if should_cancel and should_cancel():
+            output_path.unlink(missing_ok=True)
+            raise DownloadCancelled("Загрузка отменена")
+        try:
+            self.assert_sendable(output_path)
+        except Exception:
+            output_path.unlink(missing_ok=True)
+            raise
 
     def _trim_audio_file_sync(
         self,

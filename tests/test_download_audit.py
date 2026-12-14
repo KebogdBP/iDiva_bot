@@ -10,7 +10,13 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "123456789:test-token"
 
 from app import bot as bot_module  # noqa: E402
 from app.audio_parser import DirectAudioFile  # noqa: E402
-from app.downloader import DownloadResult, TrimRequest  # noqa: E402
+from app.downloader import (  # noqa: E402
+    DownloadResult,
+    TrimRequest,
+    UnsupportedVkAudioTrack,
+    UploadedMediaInfo,
+    VK_AUDIO_TRACK_HELP,
+)
 
 
 class FakeMessage:
@@ -184,6 +190,97 @@ def test_failed_media_download_is_audited(monkeypatch) -> None:
     assert "source unavailable" not in support_text
     assert support_options["disable_web_page_preview"] is True
     assert "передала ссылку техподдержке" in message.answers[-1]
+
+
+def test_vk_music_track_shows_upload_hint_before_offering_download(monkeypatch) -> None:
+    user_id = 940
+    message = FakeMessage(user_id)
+    message.text = "https://vk.ru/audio-2001802533_147802533"
+    captured_audit = FakeAudit()
+    monkeypatch.setattr(bot_module, "audit", captured_audit)
+    monkeypatch.setattr(bot_module, "validate_public_url", lambda *args, **kwargs: None)
+    monkeypatch.setitem(bot_module.pending_urls, user_id, "https://example.com/old.mp3")
+
+    asyncio.run(bot_module.handle_text(message))
+
+    assert message.answers == [VK_AUDIO_TRACK_HELP]
+    assert user_id not in bot_module.pending_urls
+    assert [(e["action"], e["status"]) for e in captured_audit.events] == [
+        ("url_received", "ok"),
+        ("url_rejected", "unsupported"),
+    ]
+    assert captured_audit.events[-1]["detail"]["reason"] == "vk_audio_track"
+
+
+def test_vk_music_track_rejection_does_not_alert_support(monkeypatch) -> None:
+    message = FakeMessage(941)
+    captured_audit = FakeAudit()
+
+    class UnsupportedDownloader:
+        async def download_audio(self, *args, **kwargs):
+            raise UnsupportedVkAudioTrack(VK_AUDIO_TRACK_HELP)
+
+    async def unexpected_alert(*args, **kwargs):
+        pytest.fail("An unsupported link should not alert support")
+
+    monkeypatch.setattr(bot_module, "audit", captured_audit)
+    monkeypatch.setattr(bot_module, "downloader", UnsupportedDownloader())
+    monkeypatch.setattr(bot_module, "notify_support_about_download_failure", unexpected_alert)
+    monkeypatch.setattr(bot_module, "update_status_message", no_status_updates)
+
+    asyncio.run(bot_module.run_audio_download(
+        message, message, message.from_user.id, "https://vk.ru/audio-2001802533_147802533", "original"
+    ))
+
+    assert message.answers == [VK_AUDIO_TRACK_HELP]
+    assert captured_audit.events[-1]["detail"]["error_type"] == "UnsupportedVkAudioTrack"
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "extension"),
+    [("audio", "flac", ".flac"), ("video", "webm", ".webm")],
+)
+def test_uploaded_media_conversion_is_delivered_and_audited(
+    monkeypatch,
+    tmp_path: Path,
+    kind: str,
+    target: str,
+    extension: str,
+) -> None:
+    user_id = 950 if kind == "audio" else 951
+    source = tmp_path / ("source.mp3" if kind == "audio" else "source.mp4")
+    source.write_bytes(b"source")
+    output = tmp_path / f"converted{extension}"
+    message = FakeMessage(user_id=9999)
+    callback = FakeCallback(user_id, message)
+    callback.data = f"media_{kind}_convert:{target}"
+    captured_audit = FakeAudit()
+
+    class FakeDownloader:
+        async def convert_audio_file(self, *args, **kwargs):
+            output.write_bytes(b"audio")
+            return DownloadResult(output, output.name, "audio")
+
+        async def convert_video_file(self, *args, **kwargs):
+            output.write_bytes(b"video")
+            return DownloadResult(output, output.name, "video")
+
+    monkeypatch.setattr(bot_module, "audit", captured_audit)
+    monkeypatch.setattr(bot_module, "downloader", FakeDownloader())
+    monkeypatch.setattr(bot_module, "delivery", FakeDelivery())
+    monkeypatch.setattr(bot_module, "answer_done_if_delivered", no_done_message)
+    bot_module.pending_uploaded_media[user_id] = UploadedMediaInfo(source, source.name, kind)
+    try:
+        asyncio.run(bot_module.process_uploaded_media_conversion(callback, kind))
+    finally:
+        bot_module.pending_uploaded_media.pop(user_id, None)
+        bot_module.jobs.finish(user_id)
+
+    assert callback.answered is True
+    assert "Начала конвертацию" in message.edits[-1]
+    assert captured_audit.events[-1]["action"] == f"uploaded_{kind}_convert"
+    assert captured_audit.events[-1]["detail"]["format"] == target
+    assert captured_audit.events[-1]["detail"]["delivered"] is True
 
 
 def test_direct_audio_download_is_audited(monkeypatch, tmp_path: Path) -> None:
