@@ -662,6 +662,7 @@ def uploaded_audio_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
         [InlineKeyboardButton(text="🔄 Конвертировать", callback_data="media_audio_convert_menu")],
+        [InlineKeyboardButton(text="🖼 Добавить обложку", callback_data="media_cover:audio")],
         [
             InlineKeyboardButton(text="🗜️ MP3 128", callback_data="media_audio_compress:128"),
             InlineKeyboardButton(text="🗜️ MP3 96", callback_data="media_audio_compress:96"),
@@ -676,6 +677,7 @@ def uploaded_video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💾 Сохранить в чат", callback_data="media:save")],
         [InlineKeyboardButton(text="🔄 Конвертировать", callback_data="media_video_convert_menu")],
+        [InlineKeyboardButton(text="🖼 Добавить обложку", callback_data="media_cover:video")],
         [
             InlineKeyboardButton(text="🗜️ Сжать 720p", callback_data="media_video_compress:720"),
             InlineKeyboardButton(text="🗜️ Сжать 480p", callback_data="media_video_compress:480"),
@@ -722,6 +724,13 @@ def uploaded_video_conversion_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="〰️ WAV · звук", callback_data="media_video_extract_audio:wav"),
         ],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="media_video_convert_back")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
+    ])
+
+
+def uploaded_cover_wait_keyboard(kind: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"media_cover_back:{kind}")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
     ])
 
@@ -864,6 +873,10 @@ async def handle_video_upload(message: Message) -> None:
 async def handle_photo_upload(message: Message) -> None:
     photo = message.photo[-1]
     filename = f"image-{photo.file_unique_id}.jpg"
+    media_step = pending_uploaded_media_steps.get(message.from_user.id)
+    if media_step and media_step.get("action") == "cover":
+        await process_uploaded_media_cover(message, photo, filename, media_step)
+        return
     await audit_message(
         message,
         "image_upload_received",
@@ -875,6 +888,14 @@ async def handle_photo_upload(message: Message) -> None:
 @dp.message(F.document)
 async def handle_document_upload(message: Message) -> None:
     mime_type = (message.document.mime_type or "").lower()
+    media_step = pending_uploaded_media_steps.get(message.from_user.id)
+    if media_step and media_step.get("action") == "cover":
+        filename = message.document.file_name or "cover"
+        if mime_type.startswith("image/") or is_image_filename(filename):
+            await process_uploaded_media_cover(message, message.document, filename, media_step)
+        else:
+            await message.answer("Пришли обложку картинкой в JPG или PNG 🖼")
+        return
     media_kind = uploaded_media_kind(message.document.file_name, mime_type)
     await audit_message(
         message,
@@ -1174,6 +1195,108 @@ async def save_uploaded_media(callback: CallbackQuery) -> None:
     delivered = await delivery.send_or_share_result(callback.message, result)
     await audit_callback(callback, "uploaded_media_save", detail={"title": info.title, "kind": info.kind, "delivered": delivered})
     await answer_done_if_delivered(callback.message, delivered)
+
+
+@dp.callback_query(F.data.startswith("media_cover:"))
+async def ask_uploaded_media_cover(callback: CallbackQuery) -> None:
+    kind = callback.data.rsplit(":", 1)[1]
+    info = pending_uploaded_media.get(callback.from_user.id)
+    if kind not in {"audio", "video"} or not info or info.kind != kind:
+        await callback.message.edit_text("Файл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    pending_uploaded_media_steps[callback.from_user.id] = {
+        "kind": kind,
+        "action": "cover",
+        "step": "image",
+    }
+    await audit_callback(callback, f"uploaded_{kind}_cover_requested", detail={"title": info.title})
+    await callback.message.edit_text(
+        "🖼 Пришли картинку для обложки в JPG или PNG.\n"
+        "Я аккуратно подготовлю её и добавлю к файлу.",
+        reply_markup=uploaded_cover_wait_keyboard(kind),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("media_cover_back:"))
+async def return_from_uploaded_media_cover(callback: CallbackQuery) -> None:
+    kind = callback.data.rsplit(":", 1)[1]
+    info = pending_uploaded_media.get(callback.from_user.id)
+    pending_uploaded_media_steps.pop(callback.from_user.id, None)
+    if kind not in {"audio", "video"} or not info or info.kind != kind:
+        await callback.message.edit_text("Файл потерялся. Пришли его еще раз.")
+        await callback.answer()
+        return
+    keyboard = uploaded_video_keyboard() if kind == "video" else uploaded_audio_keyboard()
+    await callback.message.edit_text(uploaded_media_summary(info), reply_markup=keyboard)
+    await callback.answer()
+
+
+async def process_uploaded_media_cover(
+    message: Message,
+    telegram_file,
+    filename: str,
+    media_step: dict,
+) -> None:
+    user_id = message.from_user.id
+    kind = media_step.get("kind")
+    info = pending_uploaded_media.get(user_id)
+    if kind not in {"audio", "video"} or not info or info.kind != kind:
+        pending_uploaded_media_steps.pop(user_id, None)
+        await message.answer("Файл потерялся. Пришли его еще раз.")
+        return
+
+    pending_uploaded_media_steps.pop(user_id, None)
+    status = await message.answer(download_started_text("Добавляю обложку", "🖼"))
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED_IMAGE_EXTENSIONS:
+        suffix = ".jpg"
+    temp_path = downloader.download_dir / f"telegram-cover-{telegram_file.file_unique_id}{suffix}"
+    cover_path = None
+    result = None
+    status_task = None
+    try:
+        jobs.start(user_id, JobKind.AUDIO if kind == "audio" else JobKind.VIDEO, "добавление обложки")
+        jobs.update_progress(user_id, ProgressSnapshot(stage="Добавляю обложку", percent=None))
+        status_task = asyncio.create_task(update_status_message(status, user_id))
+        await download_telegram_file_with_retry(telegram_file, temp_path)
+        cover_path = await images.prepare_media_cover(temp_path, info.path.parent)
+        result = await downloader.embed_media_cover(
+            info.path,
+            cover_path,
+            kind,
+            should_cancel=lambda: jobs.is_cancelled(user_id),
+        )
+        await finish_download_message(status, user_id, "Обложка готова. Загружаю файл в чат 📤")
+        delivered = await delivery.send_or_share_result(message, result)
+        await audit_message(
+            message,
+            f"uploaded_{kind}_cover",
+            detail={"title": info.title, "cover_file": filename, "delivered": delivered},
+        )
+        await answer_done_if_delivered(message, delivered)
+    except DownloadCancelled:
+        await audit_message(message, f"uploaded_{kind}_cover", status="cancelled", detail={"title": info.title})
+        await status.edit_text("Задача отменена.")
+    except Exception as exc:
+        logging.exception("Uploaded %s cover processing failed", kind)
+        await audit_message(
+            message,
+            f"uploaded_{kind}_cover",
+            status="error",
+            detail={"title": info.title, "cover_file": filename, "error": str(exc)},
+        )
+        await status.edit_text(f"Не получилось добавить обложку: {exc}")
+    finally:
+        jobs.finish(user_id)
+        if status_task is not None:
+            status_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await status_task
+        temp_path.unlink(missing_ok=True)
+        if cover_path is not None:
+            cover_path.unlink(missing_ok=True)
 
 
 @dp.callback_query(F.data == "media_audio_convert_menu")

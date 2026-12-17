@@ -57,6 +57,37 @@ class ImageService:
     async def compress(self, source: Path, profile: str) -> DownloadResult:
         return await asyncio.to_thread(self._compress_sync, source, profile)
 
+    async def prepare_media_cover(self, source: Path, output_dir: Path) -> Path:
+        return await asyncio.to_thread(self._prepare_media_cover_sync, source, output_dir)
+
+    def _prepare_media_cover_sync(self, source: Path, output_dir: Path) -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / "media-cover.jpg"
+        image = self._load(source)
+        prepared = None
+        try:
+            prepared = ImageOps.pad(
+                image.convert("RGB"),
+                (320, 320),
+                method=Image.Resampling.LANCZOS,
+                color=(20, 20, 20),
+                centering=(0.5, 0.5),
+            )
+            for quality in (88, 80, 70):
+                prepared.save(output, format="JPEG", quality=quality, optimize=True)
+                if output.stat().st_size <= 190 * 1024:
+                    break
+            if output.stat().st_size > 200 * 1024:
+                raise ValueError("Не удалось подготовить обложку нужного размера.")
+            return output
+        except Exception:
+            output.unlink(missing_ok=True)
+            raise
+        finally:
+            if prepared is not None:
+                prepared.close()
+            image.close()
+
     def _convert_sync(self, source: Path, target: str) -> DownloadResult:
         if target not in IMAGE_TARGETS:
             raise ValueError("Неизвестный формат изображения.")

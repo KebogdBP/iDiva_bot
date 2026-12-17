@@ -19,6 +19,7 @@ class FakeMessage:
     def __init__(self) -> None:
         self.answers: list[str] = []
         self.audio_paths: list[Path] = []
+        self.audio_options: list[dict] = []
         self.video_paths: list[Path] = []
         self.video_options: list[dict] = []
         self.document_paths: list[Path] = []
@@ -28,8 +29,9 @@ class FakeMessage:
         self.answers.append(text)
         self.reply_markups.append(kwargs.get("reply_markup"))
 
-    async def answer_audio(self, file, caption: str) -> None:
+    async def answer_audio(self, file, caption: str, **kwargs) -> None:
         self.audio_paths.append(Path(file.path))
+        self.audio_options.append(kwargs)
         self.answers.append(caption)
 
     async def answer_video(self, file, caption: str, **kwargs) -> None:
@@ -105,6 +107,25 @@ def test_converted_wav_is_sent_as_document(tmp_path: Path) -> None:
         assert delivered is True
         assert message.audio_paths == []
         assert message.document_paths == [path]
+
+    asyncio.run(run())
+
+
+def test_media_cover_is_passed_to_telegram_as_thumbnail(tmp_path: Path) -> None:
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        media = tmp_path / "covered.mp3"
+        cover = tmp_path / "cover.jpg"
+        media.write_bytes(b"audio")
+        cover.write_bytes(b"image")
+        message = FakeMessage()
+        result = SimpleNamespace(path=media, title="Covered", kind="audio", thumbnail=cover)
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.audio_paths == [media]
+        assert Path(message.audio_options[0]["thumbnail"].path) == cover
 
     asyncio.run(run())
 

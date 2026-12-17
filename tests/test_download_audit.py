@@ -302,6 +302,35 @@ def test_uploaded_media_conversion_is_delivered_and_audited(
     assert captured_audit.events[-1]["detail"]["delivered"] is True
 
 
+@pytest.mark.parametrize("kind", ["audio", "video"])
+def test_uploaded_media_cover_request_waits_for_image(monkeypatch, tmp_path: Path, kind: str) -> None:
+    user_id = 960 if kind == "audio" else 961
+    source = tmp_path / ("source.mp3" if kind == "audio" else "source.mp4")
+    source.write_bytes(b"source")
+    message = FakeMessage(user_id=9999)
+    callback = FakeCallback(user_id, message)
+    callback.data = f"media_cover:{kind}"
+    captured_audit = FakeAudit()
+
+    monkeypatch.setattr(bot_module, "audit", captured_audit)
+    bot_module.pending_uploaded_media[user_id] = UploadedMediaInfo(source, source.name, kind)
+    try:
+        asyncio.run(bot_module.ask_uploaded_media_cover(callback))
+
+        assert bot_module.pending_uploaded_media_steps[user_id] == {
+            "kind": kind,
+            "action": "cover",
+            "step": "image",
+        }
+    finally:
+        bot_module.pending_uploaded_media_steps.pop(user_id, None)
+        bot_module.pending_uploaded_media.pop(user_id, None)
+
+    assert callback.answered is True
+    assert any("Пришли картинку" in text for text in message.edits)
+    assert captured_audit.events[-1]["action"] == f"uploaded_{kind}_cover_requested"
+
+
 def test_direct_audio_download_is_audited(monkeypatch, tmp_path: Path) -> None:
     user_id = 905
     path = tmp_path / "track.mp3"

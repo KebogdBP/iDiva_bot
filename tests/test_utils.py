@@ -1163,6 +1163,111 @@ def test_convert_video_file_rejects_unknown_format(tmp_path: Path) -> None:
         downloader._convert_video_file_sync(tmp_path / "source.mp4", "exe")
 
 
+def test_embed_audio_cover_builds_mp3_with_attached_picture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.wav"
+    cover = tmp_path / "cover.jpg"
+    source.write_bytes(b"audio")
+    cover.write_bytes(b"image")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"mp3 with cover")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._embed_media_cover_sync(source, cover, "audio")
+
+    assert result.kind == "audio"
+    assert result.thumbnail == cover
+    assert result.path.name == "source_with_cover.mp3"
+    assert captured_cmd[captured_cmd.index("-c:a") + 1] == "libmp3lame"
+    assert captured_cmd[captured_cmd.index("-c:v") + 1] == "mjpeg"
+    assert captured_cmd[captured_cmd.index("-disposition:v") + 1] == "attached_pic"
+    assert "-map_metadata" in captured_cmd
+
+
+def test_embed_video_cover_remuxes_main_video_and_attaches_picture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.mp4"
+    cover = tmp_path / "cover.jpg"
+    source.write_bytes(b"video")
+    cover.write_bytes(b"image")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"mp4 with cover")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._embed_media_cover_sync(source, cover, "video")
+
+    assert result.kind == "video"
+    assert result.thumbnail == cover
+    assert result.path.name == "source_with_cover.mp4"
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert cmd[cmd.index("-c:v:0") + 1] == "copy"
+    assert cmd[cmd.index("-c:v:1") + 1] == "mjpeg"
+    assert cmd[cmd.index("-disposition:v:1") + 1] == "attached_pic"
+    assert "0:a:0?" in cmd
+
+
+def test_embed_video_cover_falls_back_to_compatible_transcode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.mkv"
+    cover = tmp_path / "cover.jpg"
+    source.write_bytes(b"video")
+    cover.write_bytes(b"image")
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    captured_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmds.append(cmd)
+
+        class Result:
+            stderr = "incompatible codec"
+
+        if len(captured_cmds) == 1:
+            Result.returncode = 1
+        else:
+            Result.returncode = 0
+            Path(cmd[-1]).write_bytes(b"transcoded mp4 with cover")
+        return Result()
+
+    monkeypatch.setattr("app.downloader.subprocess.run", fake_run)
+
+    result = downloader._embed_media_cover_sync(source, cover, "video")
+
+    assert result.path.exists()
+    assert len(captured_cmds) == 2
+    fallback = captured_cmds[1]
+    assert fallback[fallback.index("-c:v:0") + 1] == "libx264"
+    assert fallback[fallback.index("-c:a") + 1] == "aac"
+
+
 def test_compress_video_file_rejects_unknown_quality(tmp_path: Path) -> None:
     source = tmp_path / "source.mp4"
     source.write_bytes(b"video")

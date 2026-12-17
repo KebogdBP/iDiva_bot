@@ -15,6 +15,7 @@ from app.bot import (  # noqa: E402
     media_scope_keyboard,
     playlist_confirmation_keyboard,
     uploaded_audio_conversion_keyboard,
+    uploaded_cover_wait_keyboard,
     uploaded_audio_keyboard,
     uploaded_video_conversion_keyboard,
     uploaded_video_keyboard,
@@ -117,7 +118,10 @@ def test_image_compression_keyboard_offers_three_profiles() -> None:
 
 
 def test_uploaded_audio_menu_offers_conversion() -> None:
-    assert "media_audio_convert_menu" in callback_values(uploaded_audio_keyboard())
+    callbacks = callback_values(uploaded_audio_keyboard())
+
+    assert "media_audio_convert_menu" in callbacks
+    assert "media_cover:audio" in callbacks
 
 
 def test_uploaded_audio_conversion_menu_offers_popular_formats() -> None:
@@ -135,7 +139,15 @@ def test_uploaded_audio_conversion_menu_offers_popular_formats() -> None:
 
 
 def test_uploaded_video_menu_offers_conversion() -> None:
-    assert "media_video_convert_menu" in callback_values(uploaded_video_keyboard())
+    callbacks = callback_values(uploaded_video_keyboard())
+
+    assert "media_video_convert_menu" in callbacks
+    assert "media_cover:video" in callbacks
+
+
+def test_uploaded_cover_wait_menu_can_return_to_media() -> None:
+    assert "media_cover_back:audio" in callback_values(uploaded_cover_wait_keyboard("audio"))
+    assert "media_cover_back:video" in callback_values(uploaded_cover_wait_keyboard("video"))
 
 
 def test_uploaded_video_conversion_menu_offers_popular_formats() -> None:

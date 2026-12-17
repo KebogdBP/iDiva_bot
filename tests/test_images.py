@@ -101,3 +101,19 @@ def test_image_service_removes_output_that_exceeds_limit(tmp_path: Path) -> None
         service._convert_sync(source, "jpeg")
 
     assert not (tmp_path / "source-converted.jpg").exists()
+
+
+def test_prepare_media_cover_creates_telegram_safe_square_jpeg(tmp_path: Path) -> None:
+    source = tmp_path / "wide.png"
+    make_image(source, size=(1200, 600), mode="RGBA")
+    output_dir = tmp_path / "media"
+    service = ImageService(max_file_mb=10)
+
+    cover = service._prepare_media_cover_sync(source, output_dir)
+
+    assert cover.parent == output_dir
+    assert cover.stat().st_size <= 200 * 1024
+    with Image.open(cover) as prepared:
+        assert prepared.format == "JPEG"
+        assert prepared.mode == "RGB"
+        assert prepared.size == (320, 320)

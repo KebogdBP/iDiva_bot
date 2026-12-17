@@ -198,6 +198,7 @@ class DownloadResult:
     path: Path
     title: str
     kind: str
+    thumbnail: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -709,6 +710,21 @@ class Downloader:
 
     async def convert_video_file(self, input_path: Path, target: str, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._convert_video_file_sync, input_path, target, should_cancel)
+
+    async def embed_media_cover(
+        self,
+        input_path: Path,
+        cover_path: Path,
+        kind: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        return await asyncio.to_thread(
+            self._embed_media_cover_sync,
+            input_path,
+            cover_path,
+            kind,
+            should_cancel,
+        )
 
     async def convert_video_file_to_gif(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> DownloadResult:
         return await asyncio.to_thread(self._convert_uploaded_video_to_gif_sync, input_path, trim, should_cancel)
@@ -1450,6 +1466,131 @@ class Downloader:
             should_cancel,
         )
         return DownloadResult(output_path, output_path.name, "video")
+
+    def _embed_media_cover_sync(
+        self,
+        input_path: Path,
+        cover_path: Path,
+        kind: str,
+        should_cancel=None,
+    ) -> DownloadResult:
+        if kind not in {"audio", "video"}:
+            raise ValueError(f"Unsupported media kind for cover: {kind}")
+        if should_cancel and should_cancel():
+            raise DownloadCancelled("Обработка отменена")
+
+        if kind == "audio":
+            output_path = input_path.with_name(f"{input_path.stem}_with_cover.mp3")
+            cmd = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(input_path),
+                "-i",
+                str(cover_path),
+                "-map",
+                "0:a:0",
+                "-map",
+                "1:v:0",
+                "-map_metadata",
+                "0",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                "-c:v",
+                "mjpeg",
+                "-disposition:v",
+                "attached_pic",
+                "-metadata:s:v",
+                "title=Album cover",
+                "-metadata:s:v",
+                "comment=Cover (front)",
+                "-id3v2_version",
+                "3",
+                "-y",
+                str(output_path),
+            ]
+            self._run_uploaded_media_conversion(cmd, output_path, "обложку аудио", should_cancel)
+            return DownloadResult(output_path, output_path.name, "audio", cover_path)
+
+        output_path = input_path.with_name(f"{input_path.stem}_with_cover.mp4")
+        common = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-i",
+            str(cover_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-map",
+            "1:v:0",
+            "-map_metadata",
+            "0",
+        ]
+        metadata = [
+            "-c:v:1",
+            "mjpeg",
+            "-disposition:v:1",
+            "attached_pic",
+            "-metadata:s:v:1",
+            "title=Video cover",
+            "-metadata:s:v:1",
+            "comment=Cover (front)",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(output_path),
+        ]
+        remux_cmd = [*common, "-c:v:0", "copy", "-c:a", "copy", *metadata]
+        result = subprocess.run(
+            remux_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
+            output_path.unlink(missing_ok=True)
+            transcode_cmd = [
+                *common,
+                "-c:v:0",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt:v:0",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                *metadata,
+            ]
+            self._run_uploaded_media_conversion(
+                transcode_cmd,
+                output_path,
+                "обложку видео",
+                should_cancel,
+            )
+        else:
+            if should_cancel and should_cancel():
+                output_path.unlink(missing_ok=True)
+                raise DownloadCancelled("Обработка отменена")
+            try:
+                self.assert_sendable(output_path)
+            except Exception:
+                output_path.unlink(missing_ok=True)
+                raise
+        return DownloadResult(output_path, output_path.name, "video", cover_path)
 
     def _run_uploaded_media_conversion(
         self,

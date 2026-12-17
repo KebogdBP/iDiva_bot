@@ -56,19 +56,28 @@ class DeliveryService:
 
         try:
             suffix = result.path.suffix.lower()
+            thumbnail = FSInputFile(result.thumbnail) if getattr(result, "thumbnail", None) else None
             if result.kind == "video" and suffix in TELEGRAM_VIDEO_EXTENSIONS:
                 try:
+                    video_options = {"supports_streaming": True}
+                    if thumbnail is not None:
+                        video_options["thumbnail"] = thumbnail
                     await message.answer_video(
                         FSInputFile(result.path),
                         caption=result.title,
-                        supports_streaming=True,
+                        **video_options,
                     )
                 except TelegramBadRequest:
                     await message.answer_document(FSInputFile(result.path), caption=result.title)
             elif result.kind == "gif":
                 await message.answer_animation(FSInputFile(result.path), caption=result.title)
             elif result.kind == "audio" and suffix in TELEGRAM_AUDIO_EXTENSIONS:
-                await message.answer_audio(FSInputFile(result.path), caption=result.title)
+                audio_options = {"thumbnail": thumbnail} if thumbnail is not None else {}
+                await message.answer_audio(
+                    FSInputFile(result.path),
+                    caption=result.title,
+                    **audio_options,
+                )
             else:
                 await message.answer_document(FSInputFile(result.path), caption=result.title)
             return True
