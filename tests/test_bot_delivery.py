@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import SendVideo
+from aiogram.methods import SendAudio, SendVideo
 
 from app.config import Settings
 from app.delivery import (
@@ -94,7 +94,7 @@ def test_send_or_share_result_reports_success_for_small_audio(monkeypatch, tmp_p
     asyncio.run(run())
 
 
-def test_converted_wav_is_sent_as_document(tmp_path: Path) -> None:
+def test_converted_wav_is_offered_to_telegram_audio_player(tmp_path: Path) -> None:
     async def run() -> None:
         service = make_delivery(tmp_path)
         path = tmp_path / "converted.wav"
@@ -105,8 +105,8 @@ def test_converted_wav_is_sent_as_document(tmp_path: Path) -> None:
         delivered = await service.send_or_share_result(message, result)
 
         assert delivered is True
-        assert message.audio_paths == []
-        assert message.document_paths == [path]
+        assert message.audio_paths == [path]
+        assert message.document_paths == []
 
     asyncio.run(run())
 
@@ -130,7 +130,7 @@ def test_media_cover_is_passed_to_telegram_as_thumbnail(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
-def test_converted_webm_is_sent_as_document(tmp_path: Path) -> None:
+def test_converted_webm_is_offered_to_telegram_video_player(tmp_path: Path) -> None:
     async def run() -> None:
         service = make_delivery(tmp_path)
         path = tmp_path / "converted.webm"
@@ -141,8 +141,9 @@ def test_converted_webm_is_sent_as_document(tmp_path: Path) -> None:
         delivered = await service.send_or_share_result(message, result)
 
         assert delivered is True
-        assert message.video_paths == []
-        assert message.document_paths == [path]
+        assert message.video_paths == [path]
+        assert message.video_options == [{"supports_streaming": True}]
+        assert message.document_paths == []
 
     asyncio.run(run())
 
@@ -230,6 +231,30 @@ def test_send_or_share_result_falls_back_to_document_when_video_is_rejected(tmp_
 
         assert delivered is True
         assert message.video_paths == []
+        assert message.document_paths == [path]
+
+    asyncio.run(run())
+
+
+def test_send_or_share_result_falls_back_to_document_when_audio_is_rejected(tmp_path: Path) -> None:
+    class RejectingAudioMessage(FakeMessage):
+        async def answer_audio(self, file, caption: str, **kwargs) -> None:
+            raise TelegramBadRequest(
+                method=SendAudio(chat_id=1, audio="rejected"),
+                message="Bad Request: wrong type of the web page content",
+            )
+
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        path = tmp_path / "unsupported.flac"
+        path.write_bytes(b"flac")
+        message = RejectingAudioMessage()
+        result = SimpleNamespace(path=path, title="Unsupported", kind="audio")
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.audio_paths == []
         assert message.document_paths == [path]
 
     asyncio.run(run())

@@ -7,8 +7,6 @@ from .file_share import FileShareStore, build_download_url, file_size_mb, format
 
 NEXT_ACTION_CALLBACK = "next:send_link"
 RETURN_TO_SOURCE_CALLBACK = "source:return"
-TELEGRAM_AUDIO_EXTENSIONS = {".m4a", ".mp3"}
-TELEGRAM_VIDEO_EXTENSIONS = {".mp4"}
 
 
 def direct_download_keyboard(url: str) -> InlineKeyboardMarkup:
@@ -55,9 +53,8 @@ class DeliveryService:
             )
 
         try:
-            suffix = result.path.suffix.lower()
             thumbnail = FSInputFile(result.thumbnail) if getattr(result, "thumbnail", None) else None
-            if result.kind == "video" and suffix in TELEGRAM_VIDEO_EXTENSIONS:
+            if result.kind == "video":
                 try:
                     video_options = {"supports_streaming": True}
                     width = getattr(result, "width", None)
@@ -75,13 +72,16 @@ class DeliveryService:
                     await message.answer_document(FSInputFile(result.path), caption=result.title)
             elif result.kind == "gif":
                 await message.answer_animation(FSInputFile(result.path), caption=result.title)
-            elif result.kind == "audio" and suffix in TELEGRAM_AUDIO_EXTENSIONS:
+            elif result.kind == "audio":
                 audio_options = {"thumbnail": thumbnail} if thumbnail is not None else {}
-                await message.answer_audio(
-                    FSInputFile(result.path),
-                    caption=result.title,
-                    **audio_options,
-                )
+                try:
+                    await message.answer_audio(
+                        FSInputFile(result.path),
+                        caption=result.title,
+                        **audio_options,
+                    )
+                except TelegramBadRequest:
+                    await message.answer_document(FSInputFile(result.path), caption=result.title)
             else:
                 await message.answer_document(FSInputFile(result.path), caption=result.title)
             return True
