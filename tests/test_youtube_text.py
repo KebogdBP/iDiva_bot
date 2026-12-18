@@ -195,7 +195,11 @@ def test_download_comments_applies_limit_and_exports_utf8_text(
 
     youtube_args = captured_opts["extractor_args"]["youtube"]
     assert captured_opts["getcomments"] is True
-    assert youtube_args == {"comment_sort": ["new"], "max_comments": ["2"]}
+    assert youtube_args == {
+        "comment_sort": ["new"],
+        "player_client": ["web_embedded"],
+        "max_comments": ["2"],
+    }
     assert "Сортировка: новые" in content
     assert "Количество: 2" in content
     assert "Alice" in content
@@ -230,7 +234,10 @@ def test_download_all_comments_does_not_set_ytdlp_limit(
     result = downloader._download_comments_sync("https://youtube.com/watch?v=abc", "top", None)
 
     youtube_args = captured_opts["extractor_args"]["youtube"]
-    assert youtube_args == {"comment_sort": ["top"]}
+    assert youtube_args == {
+        "comment_sort": ["top"],
+        "player_client": ["web_embedded"],
+    }
     assert result.path.name.endswith("-comments-top-all.txt")
 
 

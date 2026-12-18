@@ -1,10 +1,13 @@
+import asyncio
 import os
 
 
 os.environ["TELEGRAM_BOT_TOKEN"] = "123456789:test-token"
 
+from app import bot as bot_module  # noqa: E402
 from app.bot import (  # noqa: E402
     audio_delivery_keyboard,
+    comments_keyboard,
     direct_audio_keyboard,
     document_keyboard,
     document_summary,
@@ -28,6 +31,23 @@ from app.downloader import YouTubeCollectionKind  # noqa: E402
 
 def callback_values(markup) -> list[str]:
     return [button.callback_data for row in markup.inline_keyboard for button in row]
+
+
+def test_all_comments_choice_starts_export_without_confirmation(monkeypatch) -> None:
+    calls = []
+
+    async def fake_export(callback, sort: str, limit: int | None) -> None:
+        calls.append((callback, sort, limit))
+
+    callback = object()
+    monkeypatch.setattr(bot_module, "run_comments_export", fake_export)
+
+    asyncio.run(bot_module.download_all_comments(callback))
+
+    assert calls == [(callback, "top", None)]
+    callbacks = callback_values(comments_keyboard())
+    assert "comments:all" in callbacks
+    assert "comments:all:confirm" not in callbacks
 
 
 def test_video_delivery_menu_contains_single_file_actions() -> None:

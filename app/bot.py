@@ -443,14 +443,6 @@ def comments_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def comments_all_confirmation_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📚 Да, скачать все", callback_data="comments:all:confirm")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="mode:comments")],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data="cancel")],
-    ])
-
-
 def video_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
@@ -1804,16 +1796,6 @@ async def choose_comments(callback: CallbackQuery) -> None:
 
 
 @dp.callback_query(F.data == "comments:all")
-async def confirm_all_comments(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(
-        "📚 Сбор всех комментариев может занять несколько минут, "
-        "особенно если под видео их много. Продолжить?",
-        reply_markup=comments_all_confirmation_keyboard(),
-    )
-    await callback.answer()
-
-
-@dp.callback_query(F.data == "comments:all:confirm")
 async def download_all_comments(callback: CallbackQuery) -> None:
     await run_comments_export(callback, sort="top", limit=None)
 

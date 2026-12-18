@@ -1018,7 +1018,10 @@ class Downloader:
         workdir = self.download_dir / uuid.uuid4().hex
         workdir.mkdir(parents=True, exist_ok=True)
         try:
-            youtube_args = {"comment_sort": [sort]}
+            youtube_args = {
+                "comment_sort": [sort],
+                "player_client": ["web_embedded"],
+            }
             if limit is not None:
                 youtube_args["max_comments"] = [str(limit)]
             opts = {
