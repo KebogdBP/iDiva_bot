@@ -501,7 +501,11 @@ def test_video_download_uses_quality_limited_format(
             return str(Path(captured_opts["outtmpl"].replace("%(title).120s", info["title"]).replace("%(ext)s", "mp4")))
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
-    monkeypatch.setattr(Downloader, "_ensure_telegram_video_compatible", lambda self, path, *args: path)
+    monkeypatch.setattr(
+        Downloader,
+        "_ensure_telegram_video_compatible",
+        lambda self, path, *args, **kwargs: path,
+    )
     downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2, proxy_url="http://127.0.0.1:10810")
 
     result = downloader._download_video_sync("https://youtube.com/watch?v=abc&list=playlist", "720")
@@ -715,6 +719,74 @@ def test_telegram_video_compatibility_accepts_h264_aac_mp4(
     monkeypatch.setattr("app.downloader.subprocess.run", lambda *args, **kwargs: FakeCompleted())
 
     assert downloader._is_telegram_video_compatible(source) is True
+
+
+def test_telegram_video_compatibility_rejects_square_file_for_widescreen_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "video.mp4"
+    source.write_bytes(b"video")
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+        stdout = json.dumps({
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "pix_fmt": "yuv420p",
+                    "sample_aspect_ratio": "1:1",
+                    "width": 640,
+                    "height": 640,
+                },
+                {"codec_type": "audio", "codec_name": "aac"},
+            ]
+        })
+
+    monkeypatch.setattr("app.downloader.subprocess.run", lambda *args, **kwargs: FakeCompleted())
+
+    assert downloader._is_telegram_video_compatible(source, 16 / 9) is False
+
+
+def test_telegram_video_filter_uses_source_aspect_ratio(tmp_path: Path) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+
+    video_filter = downloader._telegram_video_filter(16 / 9)
+
+    assert "ih*1.77777778" in video_filter
+    assert "setsar=1" in video_filter
+
+
+def test_telegram_video_dimensions_ignore_attached_cover(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=10)
+    source = downloader.download_dir / "video.mp4"
+    source.write_bytes(b"video")
+    monkeypatch.setattr(
+        downloader,
+        "_video_streams",
+        lambda path: [
+            {
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                "disposition": {"attached_pic": 0},
+            },
+            {
+                "codec_type": "video",
+                "width": 320,
+                "height": 320,
+                "disposition": {"attached_pic": 1},
+            },
+        ],
+    )
+
+    assert downloader._telegram_video_dimensions(source) == (1920, 1080)
 
 
 @pytest.mark.parametrize(

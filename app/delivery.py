@@ -60,6 +60,10 @@ class DeliveryService:
             if result.kind == "video" and suffix in TELEGRAM_VIDEO_EXTENSIONS:
                 try:
                     video_options = {"supports_streaming": True}
+                    width = getattr(result, "width", None)
+                    height = getattr(result, "height", None)
+                    if width and height:
+                        video_options.update({"width": width, "height": height})
                     if thumbnail is not None:
                         video_options["thumbnail"] = thumbnail
                     await message.answer_video(

@@ -199,6 +199,8 @@ class DownloadResult:
     title: str
     kind: str
     thumbnail: Path | None = None
+    width: int | None = None
+    height: int | None = None
 
 
 @dataclass(frozen=True)
@@ -822,8 +824,22 @@ class Downloader:
             raise RuntimeError("Файл не был создан")
         return files[0]
 
-    def _telegram_video_filter(self) -> str:
-        return "scale=trunc(ih*dar/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p"
+    def _telegram_video_filter(self, expected_aspect_ratio: float | None = None) -> str:
+        ratio = expected_aspect_ratio if expected_aspect_ratio and expected_aspect_ratio > 0 else None
+        width = f"trunc(ih*{ratio:.8f}/2)*2" if ratio else "trunc(iw*sar/2)*2"
+        return f"scale={width}:trunc(ih/2)*2,setsar=1,format=yuv420p"
+
+    @staticmethod
+    def _media_aspect_ratio(info: dict) -> float | None:
+        try:
+            ratio = float(info.get("aspect_ratio") or 0)
+            if ratio > 0:
+                return ratio
+            width = float(info.get("width") or 0)
+            height = float(info.get("height") or 0)
+            return width / height if width > 0 and height > 0 else None
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
 
     def _audio_download_opts(self, workdir: Path, quality: str, on_progress=None, should_cancel=None) -> dict:
         if quality not in VALID_AUDIO_QUALITIES:
@@ -1054,14 +1070,32 @@ class Downloader:
                 download=True,
             )
             filename = self._prepared_video_path(workdir, ydl, info)
+            expected_aspect_ratio = self._media_aspect_ratio(info)
             if trim and (trim.start is not None or trim.end is not None):
                 if on_progress:
                     on_progress(ProgressSnapshot(stage="Обрезка"))
-                filename = self._trim_video_file(filename, trim, should_cancel)
+                filename = self._trim_video_file(
+                    filename,
+                    trim,
+                    should_cancel,
+                    expected_aspect_ratio=expected_aspect_ratio,
+                )
             else:
-                filename = self._ensure_telegram_video_compatible(filename, should_cancel, on_progress)
+                filename = self._ensure_telegram_video_compatible(
+                    filename,
+                    should_cancel,
+                    on_progress,
+                    expected_aspect_ratio=expected_aspect_ratio,
+                )
             self.assert_sendable(filename)
-            return DownloadResult(filename, info.get("title", "video"), "video")
+            width, height = self._telegram_video_dimensions(filename)
+            return DownloadResult(
+                filename,
+                info.get("title", "video"),
+                "video",
+                width=width,
+                height=height,
+            )
         except Exception:
             self.cleanup_workdir(workdir)
             raise
@@ -1103,7 +1137,14 @@ class Downloader:
             self.cleanup_workdir(workdir)
             raise
 
-    def _trim_video_file(self, input_path: Path, trim: TrimRequest, should_cancel=None) -> Path:
+    def _trim_video_file(
+        self,
+        input_path: Path,
+        trim: TrimRequest,
+        should_cancel=None,
+        *,
+        expected_aspect_ratio: float | None = None,
+    ) -> Path:
         if trim.start is not None and trim.end is not None and trim.end <= trim.start:
             raise ValueError("Конечное время должно быть больше начального")
         if should_cancel and should_cancel():
@@ -1123,7 +1164,7 @@ class Downloader:
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "23",
-            "-vf", self._telegram_video_filter(),
+            "-vf", self._telegram_video_filter(expected_aspect_ratio),
             "-c:a", "aac",
             "-b:a", "128k",
             "-movflags", "+faststart",
@@ -1153,7 +1194,47 @@ class Downloader:
             raise RuntimeError(f"Не удалось проверить видео: {details}")
         return json.loads(result.stdout or "{}").get("streams", [])
 
-    def _is_telegram_video_compatible(self, input_path: Path) -> bool:
+    @staticmethod
+    def _stream_display_dimensions(video: dict) -> tuple[int | None, int | None]:
+        try:
+            width = int(video.get("width") or 0)
+            height = int(video.get("height") or 0)
+        except (TypeError, ValueError):
+            return None, None
+        if width <= 0 or height <= 0:
+            return None, None
+        rotation = video.get("tags", {}).get("rotate")
+        side_data = video.get("side_data_list") or []
+        rotations = [rotation, *(item.get("rotation") for item in side_data)]
+        effective_rotation = next((value for value in rotations if value is not None), 0)
+        try:
+            if float(effective_rotation) % 180 != 0:
+                width, height = height, width
+        except (TypeError, ValueError):
+            return None, None
+        return width, height
+
+    def _telegram_video_dimensions(self, input_path: Path) -> tuple[int | None, int | None]:
+        try:
+            streams = self._video_streams(input_path)
+        except (RuntimeError, ValueError, json.JSONDecodeError):
+            return None, None
+        video = next(
+            (
+                stream
+                for stream in streams
+                if stream.get("codec_type") == "video"
+                and not (stream.get("disposition") or {}).get("attached_pic")
+            ),
+            None,
+        )
+        return self._stream_display_dimensions(video or {})
+
+    def _is_telegram_video_compatible(
+        self,
+        input_path: Path,
+        expected_aspect_ratio: float | None = None,
+    ) -> bool:
         if input_path.suffix.lower() != ".mp4":
             return False
         streams = self._video_streams(input_path)
@@ -1168,13 +1249,25 @@ class Downloader:
         side_data = video.get("side_data_list") or []
         rotations = [rotation, *(item.get("rotation") for item in side_data)]
         rotation_ok = all(_is_zero_rotation(value) for value in rotations)
+        width, height = self._stream_display_dimensions(video)
+        aspect_ok = True
+        if expected_aspect_ratio and width and height:
+            actual_aspect_ratio = width / height
+            aspect_ok = abs(actual_aspect_ratio - expected_aspect_ratio) / expected_aspect_ratio <= 0.02
         audio_ok = audio is None or audio.get("codec_name") == "aac"
-        return video_ok and audio_ok and geometry_ok and rotation_ok
+        return video_ok and audio_ok and geometry_ok and rotation_ok and aspect_ok
 
-    def _ensure_telegram_video_compatible(self, input_path: Path, should_cancel=None, on_progress=None) -> Path:
+    def _ensure_telegram_video_compatible(
+        self,
+        input_path: Path,
+        should_cancel=None,
+        on_progress=None,
+        *,
+        expected_aspect_ratio: float | None = None,
+    ) -> Path:
         if should_cancel and should_cancel():
             raise DownloadCancelled("Загрузка отменена")
-        if self._is_telegram_video_compatible(input_path):
+        if self._is_telegram_video_compatible(input_path, expected_aspect_ratio):
             return input_path
         if on_progress:
             on_progress(ProgressSnapshot(stage="Подготовка видео для Telegram"))
@@ -1198,7 +1291,7 @@ class Downloader:
             "-crf",
             "23",
             "-vf",
-            self._telegram_video_filter(),
+            self._telegram_video_filter(expected_aspect_ratio),
             "-c:a",
             "aac",
             "-b:a",

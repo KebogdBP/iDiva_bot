@@ -193,6 +193,10 @@ def media_download_audit_detail(
         detail.update({"trim_start": trim.start, "trim_end": trim.end})
     if result is not None:
         detail["title"] = result.title
+        width = getattr(result, "width", None)
+        height = getattr(result, "height", None)
+        if width and height:
+            detail.update({"width": width, "height": height})
         with suppress(OSError):
             detail["file_size"] = result.path.stat().st_size
     if delivered is not None:

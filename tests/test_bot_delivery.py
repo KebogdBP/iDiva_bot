@@ -185,6 +185,32 @@ def test_send_or_share_result_sends_large_video_with_player(tmp_path: Path) -> N
     asyncio.run(run())
 
 
+def test_send_video_passes_original_dimensions_to_telegram(tmp_path: Path) -> None:
+    async def run() -> None:
+        service = make_delivery(tmp_path)
+        path = tmp_path / "widescreen.mp4"
+        path.write_bytes(b"video")
+        message = FakeMessage()
+        result = SimpleNamespace(
+            path=path,
+            title="Widescreen",
+            kind="video",
+            width=1920,
+            height=1080,
+        )
+
+        delivered = await service.send_or_share_result(message, result)
+
+        assert delivered is True
+        assert message.video_options == [{
+            "supports_streaming": True,
+            "width": 1920,
+            "height": 1080,
+        }]
+
+    asyncio.run(run())
+
+
 def test_send_or_share_result_falls_back_to_document_when_video_is_rejected(tmp_path: Path) -> None:
     class RejectingVideoMessage(FakeMessage):
         async def answer_video(self, file, caption: str, **kwargs) -> None:
