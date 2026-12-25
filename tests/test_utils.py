@@ -643,6 +643,57 @@ def test_proxy_failure_does_not_bypass_proxy_for_other_sites(
     assert attempts == ["http://127.0.0.1:10810"]
 
 
+def test_rutube_vpn_rejection_retries_direct(monkeypatch, tmp_path: Path) -> None:
+    attempts = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            attempts.append(self.opts.get("proxy"))
+            if self.opts.get("proxy"):
+                raise yt_dlp.utils.DownloadError("Видео недоступно по решению правообладателя или у вас включён VPN")
+            return {"title": "Video", "formats": []}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path), max_file_mb=2, proxy_url="http://proxy")
+    downloader._extract_info_with_network_fallback("https://rutube.ru/video/abc/", {"proxy": "http://proxy"}, download=False)
+
+    # A proxy is only retried directly when the source explicitly names VPN.
+    assert attempts == ["http://proxy", None]
+
+
+def test_youtube_cookie_file_is_used_when_present(monkeypatch, tmp_path: Path) -> None:
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n")
+    seen = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            seen.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            return {"title": "Video"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path), max_file_mb=2, youtube_cookies_file=str(cookie_file))
+    downloader._extract_info_with_network_fallback("https://youtube.com/watch?v=abc", {}, download=False)
+    assert seen[0]["cookiefile"] == str(cookie_file)
+
+
 def test_480p_prefers_single_telegram_compatible_stream(tmp_path: Path) -> None:
     downloader = Downloader(str(tmp_path / "downloads"), max_file_mb=2)
 

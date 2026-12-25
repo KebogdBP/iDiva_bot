@@ -541,6 +541,7 @@ class Downloader:
         concurrent_fragments: int = DEFAULT_CONCURRENT_FRAGMENTS,
         use_aria2c: bool = False,
         allow_private_urls: bool = False,
+        youtube_cookies_file: str | None = None,
     ) -> None:
         self.download_dir = Path(download_dir).resolve()
         self.max_file_mb = max_file_mb
@@ -551,6 +552,7 @@ class Downloader:
         self.concurrent_fragments = concurrent_fragments
         self.use_aria2c = use_aria2c
         self.allow_private_urls = allow_private_urls
+        self.youtube_cookies_file = youtube_cookies_file
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     def _extract_info_with_network_fallback(
@@ -562,6 +564,12 @@ class Downloader:
     ) -> tuple[dict, yt_dlp.YoutubeDL]:
         if is_vk_audio_track_url(url):
             raise UnsupportedVkAudioTrack(VK_AUDIO_TRACK_HELP)
+        if is_youtube_url(url) and self.youtube_cookies_file:
+            cookie_path = Path(self.youtube_cookies_file)
+            if not cookie_path.is_file():
+                logging.warning("Configured YouTube cookies file is missing")
+            else:
+                opts = {**opts, "cookiefile": str(cookie_path)}
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=download), ydl
@@ -582,15 +590,17 @@ class Downloader:
             except yt_dlp.utils.DownloadError as exc:
                 proxy_error = exc
 
-        if not self._should_retry_youtube_direct(url, opts, proxy_error):
+        rutube_proxy_rejected = (
+            "rutube.ru" in urlsplit(url).hostname.casefold()
+            and bool(opts.get("proxy"))
+            and "у вас включён vpn" in str(proxy_error).casefold()
+        ) if urlsplit(url).hostname else False
+        if not (self._should_retry_youtube_direct(url, opts, proxy_error) or rutube_proxy_rejected):
             raise proxy_error
 
         direct_opts = dict(opts)
         direct_opts.pop("proxy", None)
-        logging.warning(
-            "YouTube rejected the configured proxy; retrying without it for video %s",
-            _youtube_video_id(url),
-        )
+        logging.warning("Source rejected the configured proxy; retrying directly")
         with yt_dlp.YoutubeDL(direct_opts) as ydl:
             return ydl.extract_info(url, download=download), ydl
 

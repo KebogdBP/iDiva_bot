@@ -49,6 +49,7 @@ from .file_share import (
     format_file_size,
     start_file_share_server,
 )
+from .failed_downloads import FailedDownloadStore
 from .jobs import JobKind, JobStatus, JobStore, ProgressSnapshot, download_started_text
 from .images import ImageService, SUPPORTED_IMAGE_EXTENSIONS
 from .telegram_files import copy_local_bot_api_path
@@ -78,6 +79,7 @@ downloader = Downloader(
     concurrent_fragments=settings.ytdlp_concurrent_fragments,
     use_aria2c=settings.ytdlp_use_aria2c,
     allow_private_urls=settings.allow_private_urls,
+    youtube_cookies_file=settings.youtube_cookies_file,
 )
 documents = DocumentService(
     settings.download_dir,
@@ -90,6 +92,7 @@ jobs = JobStore(max_concurrent_jobs=settings.max_concurrent_jobs)
 shared_files = FileShareStore(ttl_seconds=settings.file_share_ttl_hours * 3600, storage_dir=settings.file_share_dir)
 delivery = DeliveryService(settings, shared_files)
 audit = AuditLogger(settings.audit_log_path)
+failed_downloads = FailedDownloadStore(settings.failed_downloads_path)
 pending_urls: dict[int, str] = {}
 pending_direct_audio: dict[int, list] = {}
 pending_trim: dict[int, dict] = {}
@@ -346,6 +349,80 @@ def media_download_error_text(
     if support_notified:
         text += "\n\nЯ уже передала ссылку техподдержке — мы всё проверим 🌷"
     return text
+
+
+def should_retry_failed_download(error: Exception) -> bool:
+    text = str(error).casefold()
+    return is_youtube_antibot_error(error) or (
+        "rutube" in text and "у вас включён vpn" in text
+    )
+
+
+def remember_failed_download(message: Message, user_id: int, url: str, kind: str,
+                             quality: str, trim: TrimRequest | None, error: Exception) -> bool:
+    if not should_retry_failed_download(error):
+        return False
+    try:
+        failed_downloads.add(
+            chat_id=message.chat.id, user_id=user_id, url=url, kind=kind,
+            quality=quality,
+            trim={"start": trim.start, "end": trim.end} if trim else None,
+        )
+        return True
+    except (OSError, ValueError, RuntimeError):
+        logging.exception("Could not save failed download for retry")
+        return False
+
+
+class RetryChat:
+    """The subset of Message used by DeliveryService for a saved chat."""
+
+    def __init__(self, chat_id: int):
+        self.chat_id = chat_id
+
+    async def answer(self, text, **kwargs):
+        return await bot.send_message(self.chat_id, text, **kwargs)
+
+    async def answer_video(self, video, **kwargs):
+        return await bot.send_video(self.chat_id, video, **kwargs)
+
+    async def answer_audio(self, audio, **kwargs):
+        return await bot.send_audio(self.chat_id, audio, **kwargs)
+
+    async def answer_document(self, document, **kwargs):
+        return await bot.send_document(self.chat_id, document, **kwargs)
+
+    async def answer_animation(self, animation, **kwargs):
+        return await bot.send_animation(self.chat_id, animation, **kwargs)
+
+
+async def retry_failed_downloads_loop() -> None:
+    while True:
+        for item in failed_downloads.due():
+            result = None
+            try:
+                if time.time() - item["created"] > 7 * 86400:
+                    failed_downloads.complete(item["id"])
+                    continue
+                trim = TrimRequest(**item["trim"]) if item["trim"] else None
+                if item["kind"] == "video":
+                    result = await downloader.download_video(item["url"], item["quality"], trim=trim)
+                else:
+                    result = await downloader.download_audio(item["url"], item["quality"], trim=trim)
+                chat = RetryChat(item["chat_id"])
+                delivered = await delivery.send_or_share_result(chat, result)
+                if delivered:
+                    failed_downloads.complete(item["id"])
+                    await chat.answer("Прости, что пришлось подождать 💜 Я снова здесь, и твой файл уже готов ✨")
+                else:
+                    failed_downloads.defer(item["id"])
+            except Exception:
+                logging.exception("Retry of saved download failed")
+                failed_downloads.defer(item["id"])
+            finally:
+                if result is not None:
+                    downloader.cleanup(result.path)
+        await asyncio.sleep(3600)
 
 
 def _support_failure_category(error: Exception | None) -> str:
@@ -2308,6 +2385,7 @@ async def run_video_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Video download failed")
+        queued = remember_failed_download(message, user_id, url, "video", quality, trim, exc)
         support_notified = await audit_event.finished("error", error=exc)
         await message.answer(
             media_download_error_text(
@@ -2315,6 +2393,7 @@ async def run_video_download(
                 exc,
                 support_notified=support_notified,
             )
+            + ("\n\nЯ попробую снова и пришлю файл сюда, если загрузка восстановится 🔔" if queued else "")
         )
     finally:
         if result is not None:
@@ -2471,6 +2550,7 @@ async def run_audio_download(
         await message.answer("Задача отменена.")
     except Exception as exc:
         logging.exception("Audio download failed")
+        queued = remember_failed_download(message, user_id, url, "audio", quality, trim, exc)
         support_notified = await audit_event.finished("error", error=exc)
         await message.answer(
             media_download_error_text(
@@ -2478,6 +2558,7 @@ async def run_audio_download(
                 exc,
                 support_notified=support_notified,
             )
+            + ("\n\nЯ попробую снова и пришлю файл сюда, если загрузка восстановится 🔔" if queued else "")
         )
     finally:
         if result is not None:
@@ -2745,6 +2826,7 @@ async def run_playlist_download(
 
 
 async def main() -> None:
+    retry_task = asyncio.create_task(retry_failed_downloads_loop())
     share_cleanup_task = asyncio.create_task(cleanup_expired_loop(shared_files))
     download_cleanup_task = asyncio.create_task(cleanup_stale_downloads_loop(
         downloader,
@@ -2759,7 +2841,7 @@ async def main() -> None:
     try:
         await dp.start_polling(bot)
     finally:
-        for task in (share_cleanup_task, download_cleanup_task):
+        for task in (share_cleanup_task, download_cleanup_task, retry_task):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task

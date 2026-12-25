@@ -24,6 +24,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     monkeypatch.setenv("MAX_PLAYLIST_AUDIO_ITEMS", "40")
     monkeypatch.setenv("MAX_PLAYLIST_VIDEO_ITEMS", "12")
     monkeypatch.setenv("SUPPORT_CHAT_ID", "5275945091")
+    monkeypatch.setenv("YOUTUBE_COOKIES_FILE", "/tmp/youtube-cookies.txt")
 
     settings = get_settings()
 
@@ -49,6 +50,7 @@ def test_get_settings_reads_direct_download_options(monkeypatch) -> None:
     assert settings.max_playlist_audio_items == 40
     assert settings.max_playlist_video_items == 12
     assert settings.support_chat_id == 5275945091
+    assert settings.youtube_cookies_file == "/tmp/youtube-cookies.txt"
 
 
 def test_get_settings_rejects_invalid_support_chat_id(monkeypatch) -> None:

@@ -23,6 +23,7 @@ class Settings:
     ytdlp_no_plugins: bool = True
     ytdlp_use_aria2c: bool = False
     outbound_proxy_url: str | None = None
+    youtube_cookies_file: str | None = None
     public_base_url: str | None = None
     file_share_host: str = "0.0.0.0"
     file_share_port: int = 8088
@@ -34,6 +35,7 @@ class Settings:
     download_cleanup_age_hours: int = 24
     download_cleanup_interval_seconds: int = 3600
     audit_log_path: str = "logs/audit.jsonl"
+    failed_downloads_path: str = "logs/failed_downloads.json"
     telegram_request_timeout_seconds: int = 300
     ytdlp_concurrent_fragments: int = 4
     allow_private_urls: bool = False
@@ -102,6 +104,7 @@ def get_settings() -> Settings:
         ytdlp_no_plugins=no_plugins,
         ytdlp_use_aria2c=_bool_env("YTDLP_USE_ARIA2C", False),
         outbound_proxy_url=os.getenv("OUTBOUND_PROXY_URL", "").strip() or None,
+        youtube_cookies_file=os.getenv("YOUTUBE_COOKIES_FILE", "").strip() or None,
         public_base_url=os.getenv("PUBLIC_BASE_URL", "").strip() or None,
         file_share_host=os.getenv("FILE_SHARE_HOST", "0.0.0.0"),
         file_share_port=_int_env("FILE_SHARE_PORT", 8088),
@@ -113,6 +116,7 @@ def get_settings() -> Settings:
         download_cleanup_age_hours=_int_env("DOWNLOAD_CLEANUP_AGE_HOURS", 24),
         download_cleanup_interval_seconds=_int_env("DOWNLOAD_CLEANUP_INTERVAL_SECONDS", 3600),
         audit_log_path=os.getenv("AUDIT_LOG_PATH", "logs/audit.jsonl"),
+        failed_downloads_path=os.getenv("FAILED_DOWNLOADS_PATH", "logs/failed_downloads.json"),
         telegram_request_timeout_seconds=_int_env("TELEGRAM_REQUEST_TIMEOUT_SECONDS", 300),
         ytdlp_concurrent_fragments=_int_env("YTDLP_CONCURRENT_FRAGMENTS", 4),
         allow_private_urls=_bool_env("ALLOW_PRIVATE_URLS", False),
