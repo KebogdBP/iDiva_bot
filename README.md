@@ -77,6 +77,12 @@ Image:
 Requires Python 3.12 or 3.13, FFmpeg, and Deno 2.3 or newer. Deno is used by
 `yt-dlp` to solve the JavaScript checks required by YouTube.
 
+If YouTube requires a signed-in session, export only your own YouTube cookies
+in Netscape format, store them outside the repository with mode `0600`, and
+set `YOUTUBE_COOKIES_FILE` to their absolute path in `.env`. Keep this file
+private and refresh it when the session expires. Cookies do not guarantee
+access if YouTube also restricts the server IP.
+
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
