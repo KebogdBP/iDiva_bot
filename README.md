@@ -179,3 +179,8 @@ The same proxy is used for Telegram API calls, `yt-dlp`, and direct audio page r
 
 Set `SUPPORT_CHAT_ID` to a private Telegram chat ID when failed media downloads
 should send a safe diagnostic alert with the source URL to the project owner.
+
+To answer a user from the bot without revealing the owner's Telegram account,
+reply to that alert in the same private chat with `/reply Your message`.
+Only the configured owner can use this command, and it works only as a reply
+to DIVA's own failure alert. DIVA confirms delivery or reports a Telegram error.

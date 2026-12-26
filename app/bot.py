@@ -1,12 +1,13 @@
 import asyncio
 import logging
+import re
 import time
 import uuid
 from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -474,6 +475,21 @@ async def notify_support_about_download_failure(
     return True
 
 
+def support_reply_target(message: Message, support_chat_id: int | None, bot_id: int) -> int | None:
+    if support_chat_id is None or message.chat.type != "private":
+        return None
+    if message.chat.id != support_chat_id or message.from_user.id != support_chat_id:
+        return None
+    alert = message.reply_to_message
+    if alert is None or alert.from_user is None or alert.from_user.id != bot_id:
+        return None
+    alert_text = alert.text or ""
+    if not alert_text.startswith("🚨 DIVA не смогла скачать материал\n"):
+        return None
+    match = re.search(r"(?m)^Чат ID: ([1-9]\d{0,18})$", alert_text)
+    return int(match.group(1)) if match else None
+
+
 def action_keyboard(
     is_playlist: bool = False,
     include_youtube_tools: bool = False,
@@ -871,6 +887,27 @@ async def cancel_command(message: Message) -> None:
     cancelled = jobs.cancel(message.from_user.id)
     await audit_message(message, "command_cancel", detail={"cancelled": cancelled})
     await message.answer("Текущая задача будет остановлена." if cancelled else "Активных задач нет.")
+
+
+@dp.message(Command("reply"))
+async def reply_to_failed_download(message: Message) -> None:
+    target_id = support_reply_target(message, settings.support_chat_id, bot.id)
+    if target_id is None:
+        await message.answer("Ответь командой /reply на моё уведомление о неудачной загрузке в личном чате техподдержки.")
+        return
+    reply_text = (message.text or "").partition(" ")[2].strip()
+    if not reply_text or len(reply_text) > 4000:
+        await message.answer("После /reply напиши сообщение длиной от 1 до 4000 символов.")
+        return
+    try:
+        await bot.send_message(target_id, reply_text, parse_mode=None)
+    except TelegramAPIError as exc:
+        logging.warning("Could not send support reply: %s", type(exc).__name__)
+        await audit_message(message, "support_reply", status="error", detail={"target_chat_id": target_id})
+        await message.answer("Не смогла доставить ответ. Проверь, что пользователь не заблокировал бота.")
+        return
+    await audit_message(message, "support_reply", detail={"target_chat_id": target_id})
+    await message.answer("Сообщение отправлено от имени DIVA 💜")
 
 
 @dp.message(F.text)

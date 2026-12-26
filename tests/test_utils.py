@@ -670,6 +670,61 @@ def test_rutube_vpn_rejection_retries_direct(monkeypatch, tmp_path: Path) -> Non
     assert attempts == ["http://proxy", None]
 
 
+def test_tiktok_region_rejection_retries_direct(monkeypatch, tmp_path: Path) -> None:
+    attempts = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            attempts.append((self.opts.get("proxy"), download))
+            if self.opts.get("proxy"):
+                raise yt_dlp.utils.DownloadError("[TikTok] Video not available, status code 10231")
+            return {"title": "Video", "formats": [{"format_id": "play"}]}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path), max_file_mb=2, proxy_url="http://proxy")
+    info, _ = downloader._extract_info_with_network_fallback(
+        "https://vt.tiktok.com/ZSt8rqemc/", {"proxy": "http://proxy"}, download=False
+    )
+
+    assert info["title"] == "Video"
+    assert attempts == [("http://proxy", False), (None, False)]
+
+
+def test_tiktok_other_failure_does_not_retry_direct(monkeypatch, tmp_path: Path) -> None:
+    attempts = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            attempts.append(self.opts.get("proxy"))
+            raise yt_dlp.utils.DownloadError("[TikTok] Video is private")
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", FakeYdl)
+    downloader = Downloader(str(tmp_path), max_file_mb=2, proxy_url="http://proxy")
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        downloader._extract_info_with_network_fallback(
+            "https://vt.tiktok.com/ZSt8rqemc/", {"proxy": "http://proxy"}, download=False
+        )
+    assert attempts == ["http://proxy"]
+
+
 def test_youtube_cookie_file_is_used_when_present(monkeypatch, tmp_path: Path) -> None:
     cookie_file = tmp_path / "cookies.txt"
     cookie_file.write_text("# Netscape HTTP Cookie File\n")

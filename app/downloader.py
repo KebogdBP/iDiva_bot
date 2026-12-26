@@ -595,7 +595,17 @@ class Downloader:
             and bool(opts.get("proxy"))
             and "у вас включён vpn" in str(proxy_error).casefold()
         ) if urlsplit(url).hostname else False
-        if not (self._should_retry_youtube_direct(url, opts, proxy_error) or rutube_proxy_rejected):
+        hostname = (urlsplit(url).hostname or "").casefold()
+        tiktok_proxy_rejected = (
+            (hostname == "tiktok.com" or hostname.endswith(".tiktok.com"))
+            and bool(opts.get("proxy"))
+            and "status code 10231" in str(proxy_error).casefold()
+        )
+        if not (
+            self._should_retry_youtube_direct(url, opts, proxy_error)
+            or rutube_proxy_rejected
+            or tiktok_proxy_rejected
+        ):
             raise proxy_error
 
         direct_opts = dict(opts)
